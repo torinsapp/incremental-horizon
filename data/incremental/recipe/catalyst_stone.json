@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "RGR",
+    "GDG",
+    "RGR"
+  ],
+  "key": {
+    "R": "minecraft:redstone",
+    "G": "minecraft:glowstone_dust",
+    "D": "minecraft:diamond"
+  },
+  "result": {
+    "id": "incremental:catalyst_stone",
+    "count": 1
+  }
+}

@@ -7,7 +7,7 @@
     "AAA"
   ],
   "key": {
-    "A": "minecraft:glowstone",
+    "A": "incremental:eternal_fuel",
     "R": "incremental:red_matter"
   },
   "result": {

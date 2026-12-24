@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "incremental:catalyst_stone",
+    "incremental:dense_coal",
+    "incremental:dense_coal",
+    "incremental:dense_coal",
+    "incremental:dense_coal"
+  ],
+  "result": {
+    "id": "incremental:radiant_fuel",
+    "count": 1
+  }
+}

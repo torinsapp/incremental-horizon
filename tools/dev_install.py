@@ -1,6 +1,6 @@
 """Pack this mod folder as incremental.hmod into a Horizon instance and build its native mods.
 
-    python -I tools/dev_install.py [--instance incrementalcraft-horizon] [--no-build]
+    python -I tools/dev_install.py [--instance port:incrementalcraft] [--no-build]
 
 The launcher builds the instance's enabled native mods, so the folder goes in as a source package,
 the same thing a player installs.
@@ -30,8 +30,8 @@ def pack(out: Path) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--instance", default="incrementalcraft-horizon")
-    ap.add_argument("--home", default=os.path.expandvars(r"%APPDATA%\horizon\instances\incrementalcraft-horizon"))
+    ap.add_argument("--instance", default="port:incrementalcraft")
+    ap.add_argument("--home", default=os.path.expandvars(r"%APPDATA%\horizon\ports\incrementalcraft\home"))
     ap.add_argument("--no-build", action="store_true")
     a = ap.parse_args()
     home = Path(a.home)

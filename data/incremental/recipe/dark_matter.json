@@ -7,7 +7,7 @@
     "AAA"
   ],
   "key": {
-    "A": "minecraft:glowstone_dust",
+    "A": "incremental:eternal_fuel",
     "D": "minecraft:diamond_block"
   },
   "result": {

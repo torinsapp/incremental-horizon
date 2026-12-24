@@ -62,7 +62,7 @@ static GUIDE: RwLock<Vec<Chapter>> = RwLock::new(Vec::new());
 
 const BASICS: &[(&str, &str, &str)] = &[
     ("Transmutation Table", "incremental:stone_table",
-     "Right click the table. Click a stack in your inventory to burn it for EMC; the first one you burn is learned. Click a learned item to buy it back with EMC."),
+     "Right click the table. Click a stack in your inventory to burn it for EMC; the first one you burn is learned. Click a learned item to buy it back with EMC. Ores and dusts are worth nothing until they are smelted."),
     ("Personal EMC Link", "incremental:emc_link",
      "Whatever a machine or a duct hands to your link becomes your EMC. Nothing is learned that way, so learn an item at the table first."),
     ("Endless Drawer", "incremental:source_drawer",
@@ -72,13 +72,15 @@ const BASICS: &[(&str, &str, &str)] = &[
     ("Item Conduit", "incremental:conduit",
      "A conduit is a duct with its own motor. Right click it to switch extracting on or off."),
     ("Powered Furnace", "incremental:furnace",
-     "Smelts what it is given and hands the result to the block below. Right click with items to load it, with an empty hand to take what it holds, and sneak-click to switch auto-output. Kits make it faster; the Ore Doubling Augment doubles ore."),
+     "Smelts what it is given and hands the result to the block below. Right click with items to load it, with an empty hand to take what it holds, and sneak-click to switch auto-output. Kits make it faster. The Ore Doubling Augment doubles ore, costs half as much time again, and leaves the furnace taking nothing but ore."),
     ("Crusher and Alloy Smelter", "incremental:crusher",
-     "Both need a Capacitor: right click the machine with one. The crusher turns ore into dust, sometimes with a by-product; the smelter turns dust into ingots."),
+     "Both need a Capacitor: right click the machine with one. The crusher turns ore into dust, sometimes with a by-product; the smelter turns dust into ingots. A Dense Capacitor makes either five times as fast. Grinding Balls loaded into a crusher give more dust and make it quicker."),
     ("Open Crate, Mana Pool, Item Collector", "incremental:mana_pool",
      "A crate drops what it is given. A pool infuses string, redstone and iron ingots dropped into it. A collector next to your link sweeps up finished items within three blocks."),
     ("Pedestal and Watch of Hours", "incremental:pedestal",
      "A Watch of Hours on a pedestal speeds up every machine and duct within four blocks."),
+    ("Fuel and Matter", "incremental:eternal_fuel",
+     "A Catalyst Stone (redstone, glowstone dust and a diamond) is not used up by crafting. With it, four coal make Dense Coal, four of those Radiant Fuel, four of those Eternal Fuel. Eight Eternal Fuel around a diamond block make Dark Matter; six with three Dark Matter make Red Matter; six with three Red Matter make Magenta Matter."),
     ("Collectors and Flowers", "incremental:emc_collector",
      "A Fading Collector and an EMC Flower make EMC for whoever placed them."),
 ];

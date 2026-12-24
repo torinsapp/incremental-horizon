@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "incremental:red_matter_block"
+  ],
+  "result": {
+    "id": "incremental:red_matter",
+    "count": 4
+  }
+}

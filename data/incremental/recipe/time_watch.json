@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "DGD",
+    "OCO",
+    "DGD"
+  ],
+  "key": {
+    "D": "incremental:dark_matter",
+    "G": "minecraft:glowstone",
+    "O": "minecraft:obsidian",
+    "C": "minecraft:clock"
+  },
+  "result": {
+    "id": "incremental:time_watch",
+    "count": 1
+  }
+}

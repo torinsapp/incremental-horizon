@@ -2,14 +2,14 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "pattern": [
-    " CR",
-    " G ",
-    "RC "
+    " NP",
+    "NCN",
+    "PN "
   ],
   "key": {
-    "C": "incremental:charged_dust",
-    "R": "minecraft:redstone",
-    "G": "minecraft:gold_ingot"
+    "N": "minecraft:gold_nugget",
+    "P": "incremental:charged_dust",
+    "C": "minecraft:copper_ingot"
   },
   "result": {
     "id": "incremental:capacitor",

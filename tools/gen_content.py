@@ -50,6 +50,9 @@ ITEMS = [
     ("tin_ingot", "Tin Ingot", "ingot", (200, 215, 225), {}),
     ("silver_ingot", "Silver Ingot", "ingot", (228, 240, 248), {}),
     ("lead_ingot", "Lead Ingot", "ingot", (100, 105, 135), {}),
+    ("iron_dust", "Iron Dust", "dust", (215, 215, 215), {}),
+    ("copper_dust", "Copper Dust", "dust", (225, 130, 80), {}),
+    ("tin_dust", "Tin Dust", "dust", (200, 215, 225), {}),
     ("gold_dust", "Gold Dust", "dust", (250, 215, 60), {}),
     ("silver_dust", "Silver Dust", "dust", (228, 240, 248), {}),
     ("lead_dust", "Lead Dust", "dust", (100, 105, 135), {}),
@@ -77,6 +80,10 @@ ITEMS = [
     ("binding_dust_high", "High Binding Dust", "dust", (120, 110, 230), {}),
     ("sated_chestplate", "Chestplate of Plenty", "armor", (220, 60, 160), {"stack": 1}),
     ("time_watch", "Watch of Hours", "watch", (230, 200, 90), {"stack": 1}),
+    ("catalyst_stone", "Catalyst Stone", "orb", (200, 40, 60), {"stack": 1, "remainder": True}),
+    ("dense_coal", "Dense Coal", "ingot", (60, 50, 50), {}),
+    ("radiant_fuel", "Radiant Fuel", "ingot", (230, 110, 40), {}),
+    ("eternal_fuel", "Eternal Fuel", "ingot", (250, 240, 200), {}),
     ("dark_matter", "Dark Matter", "orb", (48, 26, 64), {}),
     ("red_matter", "Red Matter", "orb", (170, 20, 30), {}),
     ("pocket_table", "Pocket Transmutation Tablet", "tablet", (190, 80, 220), {"stack": 1}),
@@ -236,20 +243,33 @@ def shapeless(result, items, count=1):
 
 
 NINE = ["AAA", "AAA", "AAA"]
-# The mod's own recipes: storage blocks, the capacitor, and the matter a room builds up to.
+STONE = "catalyst_stone"
+FUEL = "eternal_fuel"
+# The mod's own recipes. Each costs in EMC exactly what it makes, so crafting never gains any.
 RECIPES = {
-    "capacitor": shaped("capacitor", [" CR", " G ", "RC "],
-                        {"C": "charged_dust", "R": "minecraft:redstone", "G": "minecraft:gold_ingot"}),
-    "infused_cloth": shaped("infused_cloth", NINE, {"A": "infused_thread"}),
-    "dark_matter": shaped("dark_matter", ["AAA", "ADA", "AAA"],
-                          {"A": "minecraft:glowstone_dust", "D": "minecraft:diamond_block"}),
-    "red_matter": shaped("red_matter", ["AAA", "DDD", "AAA"], {"A": "minecraft:glowstone", "D": "dark_matter"}),
+    "catalyst_stone": shaped(STONE, ["RGR", "GDG", "RGR"],
+                             {"R": "minecraft:redstone", "G": "minecraft:glowstone_dust", "D": "minecraft:diamond"}),
+    "catalyst_stone_alt": shaped(STONE, ["GRG", "RDR", "GRG"],
+                                 {"R": "minecraft:redstone", "G": "minecraft:glowstone_dust", "D": "minecraft:diamond"}),
+    "dense_coal": shapeless("dense_coal", [STONE] + ["minecraft:coal"] * 4),
+    "radiant_fuel": shapeless("radiant_fuel", [STONE] + ["dense_coal"] * 4),
+    "eternal_fuel": shapeless(FUEL, [STONE] + ["radiant_fuel"] * 4),
+    "dark_matter": shaped("dark_matter", ["AAA", "ADA", "AAA"], {"A": FUEL, "D": "minecraft:diamond_block"}),
+    "red_matter": shaped("red_matter", ["AAA", "DDD", "AAA"], {"A": FUEL, "D": "dark_matter"}),
+    "red_matter_alt": shaped("red_matter", ["ADA", "ADA", "ADA"], {"A": FUEL, "D": "dark_matter"}),
     "dark_matter_block": shaped("dark_matter_block", ["AA", "AA"], {"A": "dark_matter"}),
-    "red_matter_block": shaped("red_matter_block", ["AA", "AA"], {"A": "red_matter"}),
-    "matter_magenta": shaped("matter_magenta", ["AAA", "RRR", "AAA"], {"A": "minecraft:glowstone", "R": "red_matter"}),
+    "dark_matter_from_block": shapeless("dark_matter", ["dark_matter_block"], 4),
+    "red_matter_from_block": shapeless("red_matter", ["red_matter_block"], 4),
+    "matter_magenta": shaped("matter_magenta", ["AAA", "RRR", "AAA"], {"A": FUEL, "R": "red_matter"}),
+    "matter_magenta_alt": shaped("matter_magenta", ["ARA", "ARA", "ARA"], {"A": FUEL, "R": "red_matter"}),
+    "time_watch": shaped("time_watch", ["DGD", "OCO", "DGD"],
+                         {"D": "dark_matter", "G": "minecraft:glowstone", "O": "minecraft:obsidian",
+                          "C": "minecraft:clock"}),
     "binding_dust_medium": shapeless("binding_dust_medium", ["minecraft:iron_ingot", "minecraft:redstone"], 40),
+    "capacitor": shaped("capacitor", [" NP", "NCN", "PN "],
+                        {"N": "minecraft:gold_nugget", "P": "charged_dust", "C": "minecraft:copper_ingot"}),
+    "infused_cloth": shaped("infused_cloth", ["AA", "AA"], {"A": "infused_thread"}),
     "kit_elite_conversion": shapeless("kit_elite_conversion", ["kit_advanced", "kit_elite"]),
-    "glowstone_from_dust": shaped("minecraft:glowstone", ["AA", "AA"], {"A": "minecraft:glowstone_dust"}),
 }
 for _metal, _block in (("tin_ingot", "tin_block"), ("lead_ingot", "lead_block"), ("silver_ingot", "silver_block"),
                        ("infused_ingot", "infused_block")):
@@ -297,6 +317,9 @@ def main():
         decl = {"template": extra.get("template", "minecraft:stick")}
         if extra.get("stack"):
             decl["max_stack_size"] = extra["stack"]
+        if extra.get("remainder"):
+            # A catalyst: recipes use it and leave it in the grid.
+            decl["crafting_remainder"] = f"{NS}:{iid}"
         if "template" in extra:
             # The tools never wear out: a room has no way to repair them.
             decl["components"] = {"minecraft:unbreakable": {}}

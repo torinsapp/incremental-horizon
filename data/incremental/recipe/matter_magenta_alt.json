@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "ARA",
+    "ARA",
+    "ARA"
+  ],
+  "key": {
+    "A": "incremental:eternal_fuel",
+    "R": "incremental:red_matter"
+  },
+  "result": {
+    "id": "incremental:matter_magenta",
+    "count": 1
+  }
+}

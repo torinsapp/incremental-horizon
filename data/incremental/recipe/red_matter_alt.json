@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "ADA",
+    "ADA",
+    "ADA"
+  ],
+  "key": {
+    "A": "incremental:eternal_fuel",
+    "D": "incremental:dark_matter"
+  },
+  "result": {
+    "id": "incremental:red_matter",
+    "count": 1
+  }
+}

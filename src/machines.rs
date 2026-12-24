@@ -69,12 +69,29 @@ struct Recipe {
     input: &'static str,
     output: &'static str,
     count: u32,
+    /// Chance in percent of one more of the output.
+    bonus: u32,
     /// A by-product and its chance in percent.
     extra: Option<(&'static str, u32)>,
+    /// What the work costs; a machine spends so much each tick.
+    energy: i64,
+    /// Whether a grinding ball multiplies the output itself, not only the chances.
+    grind: bool,
 }
 
 const fn r(input: &'static str, output: &'static str, count: u32) -> Recipe {
-    Recipe { input, output, count, extra: None }
+    Recipe { input, output, count, bonus: 0, extra: None, energy: 2000, grind: true }
+}
+
+const fn mill(
+    input: &'static str,
+    output: &'static str,
+    count: u32,
+    bonus: u32,
+    extra: Option<(&'static str, u32)>,
+    energy: i64,
+) -> Recipe {
+    Recipe { input, output, count, bonus, extra, energy, grind: true }
 }
 
 const SMELT: &[Recipe] = &[
@@ -92,36 +109,48 @@ const SMELT: &[Recipe] = &[
     r("minecraft:diamond_ore", "minecraft:diamond", 1),
     r("incremental:tin_ore", "incremental:tin_ingot", 1),
     r("incremental:silver_ore", "incremental:silver_ingot", 1),
+    r("incremental:iron_dust", "minecraft:iron_ingot", 1),
+    r("incremental:copper_dust", "minecraft:copper_ingot", 1),
+    r("incremental:tin_dust", "incremental:tin_ingot", 1),
     r("incremental:gold_dust", "minecraft:gold_ingot", 1),
     r("incremental:silver_dust", "incremental:silver_ingot", 1),
     r("incremental:lead_dust", "incremental:lead_ingot", 1),
 ];
 
 const CRUSH: &[Recipe] = &[
-    r("minecraft:gold_ore", "incremental:gold_dust", 2),
+    mill("minecraft:iron_ore", "incremental:iron_dust", 2, 0, Some(("incremental:tin_dust", 5)), 3600),
+    mill("minecraft:copper_ore", "incremental:copper_dust", 2, 0, Some(("incremental:gold_dust", 12)), 3600),
+    mill("incremental:tin_ore", "incremental:tin_dust", 2, 0, Some(("incremental:iron_dust", 10)), 3600),
+    mill("minecraft:gold_ore", "incremental:gold_dust", 2, 0, Some(("incremental:copper_dust", 20)), 3600),
+    mill("incremental:silver_ore", "incremental:silver_dust", 2, 0, Some(("incremental:lead_dust", 10)), 3600),
+    mill("minecraft:redstone_ore", "minecraft:redstone", 8, 20, Some(("incremental:silicon", 80)), 3600),
     Recipe {
-        input: "incremental:silver_ore",
-        output: "incremental:silver_dust",
-        count: 2,
-        extra: Some(("incremental:lead_dust", 25)),
+        input: "minecraft:glowstone",
+        output: "minecraft:glowstone_dust",
+        count: 3,
+        bonus: 80,
+        extra: None,
+        energy: 2400,
+        grind: false,
     },
-    Recipe {
-        input: "minecraft:redstone_ore",
-        output: "minecraft:redstone",
-        count: 8,
-        extra: Some(("incremental:silicon", 80)),
-    },
-    r("minecraft:glowstone", "minecraft:glowstone_dust", 4),
-    r("minecraft:coal_ore", "minecraft:coal", 3),
-    r("minecraft:cobblestone", "minecraft:gravel", 1),
-    r("minecraft:gravel", "minecraft:sand", 1),
+    mill("minecraft:cobblestone", "minecraft:gravel", 1, 0, Some(("minecraft:sand", 10)), 2400),
+    mill("minecraft:gravel", "minecraft:sand", 1, 0, Some(("minecraft:flint", 30)), 2400),
 ];
+
+/// A grinding ball: what it does to the output, to the chances and to the cost, in percent, and
+/// how much work one ball lasts.
+const BALL_GRIND: u32 = 140;
+const BALL_CHANCE: u32 = 240;
+const BALL_COST: i64 = 70;
+const BALL_LIFE: i32 = 75_000;
 
 /// What a mana pool turns a dropped item into.
 const INFUSE: &[(&str, &str)] = &[
     ("minecraft:string", "incremental:infused_thread"),
     ("minecraft:redstone", "incremental:infused_dust"),
+    ("minecraft:glowstone_dust", "incremental:infused_dust"),
     ("minecraft:iron_ingot", "incremental:infused_ingot"),
+    ("minecraft:iron_block", "incremental:infused_block"),
 ];
 
 fn recipes(block: &str) -> &'static [Recipe] {
@@ -164,6 +193,17 @@ fn now(host: &dyn Host, level: LevelRef) -> i64 {
 /// A different phase for every position, so blocks on a timer don't all act on one tick.
 fn phase(pos: [i32; 3]) -> i64 {
     i64::from(pos[0] * 7 + pos[1] * 13 + pos[2] * 29).rem_euclid(1 << 20)
+}
+
+/// A number from 0 to 99 that differs by tick, place and `salt`.
+fn roll(time: i64, pos: [i32; 3], salt: u64) -> u32 {
+    let mut x = (time as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (phase(pos) as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ salt.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    x ^= x >> 29;
+    (x % 100) as u32
 }
 
 fn due(time: i64, pos: [i32; 3], every: i64) -> bool {
@@ -329,10 +369,10 @@ fn link_tick(host: &mut dyn ServerHost, pos: [i32; 3], nbt: &mut Compound, time:
 /// How many items a duct moves at once and how often, by what drives it.
 fn duct_rate(block: &str, nbt: &Compound) -> Option<(u32, i64)> {
     if block == CONDUIT {
-        return (get_i(nbt, "On") != 0).then_some((8, 20));
+        return (get_i(nbt, "On") != 0).then_some((4, 20));
     }
     match get_i(nbt, "Servo") {
-        1 => Some((8, 20)),
+        1 => Some((8, 60)),
         2 => Some((64, 10)),
         _ => None,
     }
@@ -390,16 +430,30 @@ fn duct_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i32;
     }
 }
 
-/// Work a machine does each tick; an item takes 100.
-fn machine_speed(block: &str, nbt: &Compound) -> i64 {
+/// What a machine spends each tick. A furnace spends more with each tier; a crusher or smelter
+/// needs a capacitor to run at all, and the dense one makes it five times as fast.
+fn machine_power(block: &str, nbt: &Compound) -> i64 {
     match block {
-        // One item in five seconds bare, five times that with the elite kit.
-        FURNACE => i64::from(1 + get_i(nbt, "Lvl").clamp(0, 4)),
+        FURNACE => [20, 30, 50, 80, 120][get_i(nbt, "Lvl").clamp(0, 4) as usize],
         _ => match get_i(nbt, "Cap") {
-            1 => 4,
-            2 => 16,
+            1 => 30,
+            2 => 150,
             _ => 0,
         },
+    }
+}
+
+/// What one item costs in this machine. A furnace's tiers cost a little more each, and its ore
+/// augment half as much again; a grinding ball makes crushing cheaper.
+fn machine_cost(block: &str, nbt: &Compound, rule: &Recipe, ball: bool) -> i64 {
+    match block {
+        FURNACE => {
+            let tier = [100, 105, 110, 115, 120][get_i(nbt, "Lvl").clamp(0, 4) as usize];
+            let ore = if get_i(nbt, "Aug") != 0 { 50 } else { 0 };
+            rule.energy * (tier + ore) / 100
+        }
+        CRUSHER if ball => rule.energy * BALL_COST / 100,
+        _ => rule.energy,
     }
 }
 
@@ -407,28 +461,65 @@ fn machine_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i
     let mut changed = false;
     let input = get_s(nbt, "In");
     let mut have = get_i(nbt, "InN").max(0) as u32;
-    let speed = machine_speed(block, nbt);
-    if have > 0 && speed > 0 {
-        if let Some(rule) = recipe(block, &input) {
-            let mut progress = i64::from(get_i(nbt, "Prog")) + speed.max(1) * (1 + boost(pos, time));
-            let doubled = block == FURNACE && get_i(nbt, "Aug") != 0 && input.ends_with("_ore");
-            let made = rule.count * if doubled { 2 } else { 1 };
+    let power = machine_power(block, nbt);
+    let augmented = block == FURNACE && get_i(nbt, "Aug") != 0;
+    // With the ore augment a furnace takes ores only.
+    let rule = recipe(block, &input).filter(|_| !augmented || input.ends_with("_ore"));
+    if have > 0 && power > 0 {
+        if let Some(rule) = rule {
+            let mut balls = get_i(nbt, "Balls").max(0);
+            let mut ball_left = get_i(nbt, "BallLeft").max(0);
+            let mut progress = i64::from(get_i(nbt, "Prog")) + power * (1 + boost(pos, time));
             let mut out = get_s(nbt, "Out");
             let mut out_n = get_i(nbt, "OutN").max(0) as u32;
             let mut extra_id = get_s(nbt, "Out2");
             let mut extra_n = get_i(nbt, "Out2N").max(0) as u32;
-            while progress >= 100 && have > 0 {
+            let mut salt = 0u64;
+            loop {
+                if block == CRUSHER && ball_left <= 0 && balls > 0 {
+                    balls -= 1;
+                    ball_left = BALL_LIFE;
+                }
+                let ball = block == CRUSHER && ball_left > 0;
+                let cost = machine_cost(block, nbt, rule, ball);
+                if progress < cost || have == 0 {
+                    break;
+                }
+                salt += 3;
+                // How many come out: the augment adds half again (at least one), a ball
+                // multiplies, and what is left over is a chance of one more.
+                let mut made = rule.count;
+                let mut chance = rule.bonus;
+                if augmented {
+                    made += (made / 2).max(1);
+                }
+                if ball {
+                    if rule.grind {
+                        let scaled = made * BALL_GRIND;
+                        made = scaled / 100;
+                        if roll(time, pos, salt) < scaled % 100 {
+                            made += 1;
+                        }
+                    }
+                    chance = (chance * BALL_CHANCE / 100).min(100);
+                }
+                if roll(time, pos, salt + 1) < chance {
+                    made += 1;
+                }
                 if out_n > 0 && (out != rule.output || out_n + made > 64) {
-                    progress = 100;
+                    progress = cost;
                     break;
                 }
                 out = rule.output.to_owned();
                 out_n += made;
                 have -= 1;
-                progress -= 100;
+                progress -= cost;
+                if ball {
+                    ball_left -= cost.min(i64::from(ball_left)) as i32;
+                }
                 if let Some((extra, chance)) = rule.extra {
-                    let roll = (time * 31 + i64::from(have) * 17 + phase(pos)).rem_euclid(100) as u32;
-                    if roll < chance && (extra_n == 0 || (extra_id == extra && extra_n < 64)) {
+                    let chance = if ball { (chance * BALL_CHANCE / 100).min(100) } else { chance };
+                    if roll(time, pos, salt + 2) < chance && (extra_n == 0 || (extra_id == extra && extra_n < 64)) {
                         extra_id = extra.to_owned();
                         extra_n += 1;
                     }
@@ -443,6 +534,10 @@ fn machine_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i
             set_i(nbt, "OutN", out_n as i32);
             set_s(nbt, "Out2", &extra_id);
             set_i(nbt, "Out2N", extra_n as i32);
+            if block == CRUSHER {
+                set_i(nbt, "Balls", balls);
+                set_i(nbt, "BallLeft", ball_left);
+            }
             changed = true;
         }
     }
@@ -559,7 +654,7 @@ fn machine_status(block: &str, nbt: &Compound) -> String {
     if block == FURNACE {
         line.push_str(&format!("Tier {}", get_i(nbt, "Lvl")));
         if get_i(nbt, "Aug") != 0 {
-            line.push_str(", ore doubling");
+            line.push_str(", ores only, doubled");
         }
     } else {
         line.push_str(match get_i(nbt, "Cap") {
@@ -567,6 +662,12 @@ fn machine_status(block: &str, nbt: &Compound) -> String {
             2 => "Dense capacitor",
             _ => "Needs a capacitor",
         });
+        if block == CRUSHER {
+            let balls = get_i(nbt, "Balls") + i32::from(get_i(nbt, "BallLeft") > 0);
+            if balls > 0 {
+                line.push_str(&format!(", {balls} grinding balls"));
+            }
+        }
     }
     line.push_str(if get_i_or(nbt, "Auto", 1) != 0 { "  Auto-output on" } else { "  Auto-output off" });
     line
@@ -734,6 +835,16 @@ fn machine_click(
             set_i(&mut change, key, value);
             merge(host, level, pos, change);
             bar(host, who, "Upgrade fitted");
+        }
+        return;
+    }
+    if block == CRUSHER && held_id == "incremental:grinding_ball" {
+        let have = get_i(&nbt, "Balls").max(0) as u32;
+        let room = 64u32.saturating_sub(have).min(held_n);
+        if room > 0 && take_from_hand(host, player, room) {
+            set_i(&mut change, "Balls", (have + room) as i32);
+            merge(host, level, pos, change);
+            bar(host, who, "Grinding balls loaded: more output, less work each");
         }
         return;
     }
