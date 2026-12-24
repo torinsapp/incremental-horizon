@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "AAA",
+    "DDD",
+    "AAA"
+  ],
+  "key": {
+    "A": "minecraft:glowstone",
+    "D": "incremental:dark_matter"
+  },
+  "result": {
+    "id": "incremental:red_matter",
+    "count": 1
+  }
+}

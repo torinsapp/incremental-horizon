@@ -1,0 +1,29 @@
+{
+  "replace": false,
+  "values": [
+    "incremental:stone_table",
+    "incremental:emc_link",
+    "incremental:source_drawer",
+    "incremental:item_duct",
+    "incremental:conduit",
+    "incremental:furnace",
+    "incremental:crusher",
+    "incremental:alloy_smelter",
+    "incremental:open_crate",
+    "incremental:mana_pool",
+    "incremental:item_collector",
+    "incremental:pedestal",
+    "incremental:emc_collector",
+    "incremental:emc_flower",
+    "incremental:tin_ore",
+    "incremental:silver_ore",
+    "incremental:tin_block",
+    "incremental:lead_block",
+    "incremental:silver_block",
+    "incremental:infused_block",
+    "incremental:elder_block",
+    "incremental:terra_block",
+    "incremental:dark_matter_block",
+    "incremental:red_matter_block"
+  ]
+}

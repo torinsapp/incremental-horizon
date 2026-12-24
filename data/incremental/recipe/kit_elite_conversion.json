@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "incremental:kit_advanced",
+    "incremental:kit_elite"
+  ],
+  "result": {
+    "id": "incremental:kit_elite_conversion",
+    "count": 1
+  }
+}

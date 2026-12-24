@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "AAA",
+    "AAA",
+    "AAA"
+  ],
+  "key": {
+    "A": "incremental:lead_ingot"
+  },
+  "result": {
+    "id": "incremental:lead_block",
+    "count": 1
+  }
+}

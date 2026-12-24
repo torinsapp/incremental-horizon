@@ -1,0 +1,182 @@
+//! The room. A pack describes it in `config/incremental/layout.txt`; the mod builds it once per
+//! world at a fixed place in the Overworld and puts each new player in it, in adventure mode.
+//!
+//! The file is line based, positions relative to the room's corner:
+//!
+//! ```text
+//! spawn 8 1 24
+//! b 0 0 0 minecraft:white_concrete          a block (any block state string)
+//! drawer 4 4 29 minecraft:iron_ore          what an Endless Drawer at that place gives
+//! items 4 2 19 0 64 minecraft:cobblestone   a stack in a container's slot
+//! int 4 2 29 Lvl 0                          a number in one of the mod's machines
+//! ```
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::RwLock;
+
+use mod_api::{
+    BlockState, BlockUpdateFlags, Compound, GameMode, HostTransaction, LevelRef, ServerHost,
+};
+
+use crate::util::{block_id, offset, parse_state, set_i, set_s, stack_of, tell};
+use crate::{machines, state};
+
+/// The room's corner in the Overworld: two by two chunks from the origin, above the terrain.
+pub const ORIGIN: [i32; 3] = [0, 200, 0];
+const OVERWORLD: &str = "minecraft:overworld";
+
+#[derive(Default)]
+pub struct Layout {
+    pub spawn: [i32; 3],
+    pub blocks: Vec<([i32; 3], String)>,
+    pub drawers: Vec<([i32; 3], String)>,
+    pub items: Vec<([i32; 3], u32, u32, String)>,
+    pub ints: Vec<([i32; 3], String, i32)>,
+}
+
+static LAYOUT: RwLock<Option<Layout>> = RwLock::new(None);
+
+fn pos(parts: &[&str]) -> Option<[i32; 3]> {
+    Some([parts.first()?.parse().ok()?, parts.get(1)?.parse().ok()?, parts.get(2)?.parse().ok()?])
+}
+
+pub fn load(config: &Path) {
+    let parsed = std::fs::read_to_string(config.join("layout.txt")).ok().map(|text| {
+        let mut layout = Layout::default();
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let Some((kind, rest)) = parts.split_first() else {
+                continue;
+            };
+            let Some(at) = pos(rest) else {
+                continue;
+            };
+            let rest = &rest[3..];
+            match (*kind, rest) {
+                ("spawn", _) => layout.spawn = at,
+                ("b", [state]) => layout.blocks.push((at, (*state).to_owned())),
+                ("drawer", [item]) => layout.drawers.push((at, (*item).to_owned())),
+                ("items", [slot, count, item]) => {
+                    if let (Ok(slot), Ok(count)) = (slot.parse(), count.parse()) {
+                        layout.items.push((at, slot, count, (*item).to_owned()));
+                    }
+                }
+                ("int", [key, value]) => {
+                    if let Ok(value) = value.parse() {
+                        layout.ints.push((at, (*key).to_owned(), value));
+                    }
+                }
+                _ => {}
+            }
+        }
+        layout
+    });
+    if let Ok(mut slot) = LAYOUT.write() {
+        *slot = parsed.filter(|l| !l.blocks.is_empty());
+    }
+}
+
+pub fn present() -> bool {
+    LAYOUT.read().map(|l| l.is_some()).unwrap_or(false)
+}
+
+fn spawn_point() -> Option<[f64; 3]> {
+    let guard = LAYOUT.read().ok()?;
+    let layout = guard.as_ref()?;
+    let at = offset(ORIGIN, layout.spawn);
+    Some([f64::from(at[0]) + 0.5, f64::from(at[1]), f64::from(at[2]) + 0.5])
+}
+
+/// Build the room if this world does not have it yet. `None` while its chunks are not loaded.
+fn ensure_built(host: &mut dyn ServerHost, level: LevelRef) -> Option<bool> {
+    let guard = LAYOUT.read().ok()?;
+    let layout = guard.as_ref()?;
+    let corners = [[0, 0, 0], [31, 0, 0], [0, 0, 31], [31, 0, 31]];
+    if !corners.iter().all(|c| level.is_loaded(host, offset(ORIGIN, *c))) {
+        return None;
+    }
+    let (marker_at, marker_state) = layout.blocks.first()?;
+    let marker = marker_state.split('[').next().unwrap_or("");
+    if block_id(host, level, offset(ORIGIN, *marker_at)) == marker {
+        return Some(false);
+    }
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+    let mut states: HashMap<&str, Option<BlockState>> = HashMap::new();
+    for (at, text) in &layout.blocks {
+        let state = *states.entry(text.as_str()).or_insert_with(|| parse_state(host, text));
+        if let Some(state) = state {
+            let _ = level.set_block(host, offset(ORIGIN, *at), state, flags);
+        }
+    }
+    for (at, item) in &layout.drawers {
+        let mut change = Compound::new();
+        set_s(&mut change, "Item", item);
+        machines::merge(host, level, offset(ORIGIN, *at), change);
+    }
+    for (at, key, value) in &layout.ints {
+        let mut change = Compound::new();
+        set_i(&mut change, key, *value);
+        machines::merge(host, level, offset(ORIGIN, *at), change);
+    }
+    for (at, slot, count, item) in &layout.items {
+        let Some(entity) = host.block_entity(level, offset(ORIGIN, *at)) else {
+            continue;
+        };
+        let Some(stack) = stack_of(host, item, *count) else {
+            continue;
+        };
+        let _ = host.transaction(|host, tx| {
+            entity.set_item_slot(host, tx, *slot, Some(stack)).map(|_| ()).map_err(|_| ())
+        });
+    }
+    Some(true)
+}
+
+/// Put a player who has not been set up into the room. Called every tick until it is done.
+pub fn settle(host: &mut dyn ServerHost, player: u128) {
+    let Some(spawn) = spawn_point() else {
+        return;
+    };
+    let Some(who) = host.player(player) else {
+        return;
+    };
+    let Some(level) = host.level(OVERWORLD) else {
+        return;
+    };
+    // Hold the player at the spawn point while the chunks load and the room is built.
+    let here = who.level(host).is_some_and(|l| l == level);
+    if here {
+        who.entity().teleport_to(host, spawn, None);
+    } else {
+        who.entity().teleport_to_level(host, OVERWORLD, spawn, None);
+        return;
+    }
+    let Some(built) = ensure_built(host, level) else {
+        return;
+    };
+    who.entity().teleport_to(host, spawn, None);
+    who.set_game_mode(host, GameMode::Adventure);
+    if let Some(book) = stack_of(host, "incremental:guide", 1) {
+        let _ = who.give_stack(host, book);
+    }
+    state::update(host, player, |p| p.init = true);
+    if built {
+        tell(host, who, "The room is built. Right click with the Room Guide to see what to do.");
+    } else {
+        tell(host, who, "Welcome to the room. Right click with the Room Guide to see what to do.");
+    }
+}
+
+/// After a death, a player still held in the room goes back to its spawn point.
+pub fn respawn(host: &mut dyn ServerHost, player: u128) {
+    let Some(profile) = state::profile(host, player) else {
+        return;
+    };
+    if !profile.init || profile.free {
+        return;
+    }
+    if let (Some(spawn), Some(who)) = (spawn_point(), host.player(player)) {
+        who.entity().teleport_to_level(host, OVERWORLD, spawn, None);
+    }
+}

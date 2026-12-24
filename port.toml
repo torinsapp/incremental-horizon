@@ -1,0 +1,13 @@
+# The port's status, read by the pack tools. README.md says the same for people.
+id = "incremental"
+name = "Incremental"
+kind = "native"
+status = "playable"
+tier = "logic"
+wave = "W2"
+route = "native mod written for Horizon; it stands in for the pack's 1.12 mods and ports none of them"
+packs = ["incrementalcraft"]
+depends = []
+publishable = "yes (own code, names and art)"
+visibility = "public"
+visibility_reason = "own code, names, ids and textures; no file of any Java mod or modpack is here"

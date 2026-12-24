@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "AAA",
+    "AAA",
+    "AAA"
+  ],
+  "key": {
+    "A": "incremental:infused_ingot"
+  },
+  "result": {
+    "id": "incremental:infused_block",
+    "count": 1
+  }
+}

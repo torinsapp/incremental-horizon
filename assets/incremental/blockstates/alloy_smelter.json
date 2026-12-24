@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "incremental:block/alloy_smelter"
+    }
+  }
+}

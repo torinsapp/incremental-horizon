@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "AAA",
+    "AAA",
+    "AAA"
+  ],
+  "key": {
+    "A": "incremental:infused_thread"
+  },
+  "result": {
+    "id": "incremental:infused_cloth",
+    "count": 1
+  }
+}

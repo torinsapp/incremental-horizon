@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "incremental:block/silver_ore"
+    }
+  }
+}

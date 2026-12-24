@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "incremental:block/red_matter_block"
+    }
+  }
+}

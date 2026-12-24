@@ -1,0 +1,15 @@
+# Incremental: the mechanics an EMC "escape the rooms" adventure pack needs, written for Horizon.
+# Own code, own names, own ids. No file of any Java mod or modpack is in this repository.
+id = "incremental"
+name = "Incremental"
+version = "0.1.0"
+description = "EMC rooms for Horizon: learn and transmute items at a stone table, feed a personal EMC link from infinite drawers through ducts and machines, and climb matter tiers until you can break out."
+authors = ["torinsapp"]
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "c666da0ce8ba97d5542e9d321d40f9df10455e29"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

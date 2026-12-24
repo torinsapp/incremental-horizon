@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "AAA",
+    "ADA",
+    "AAA"
+  ],
+  "key": {
+    "A": "minecraft:glowstone_dust",
+    "D": "minecraft:diamond_block"
+  },
+  "result": {
+    "id": "incremental:dark_matter",
+    "count": 1
+  }
+}

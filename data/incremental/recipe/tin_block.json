@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "AAA",
+    "AAA",
+    "AAA"
+  ],
+  "key": {
+    "A": "incremental:tin_ingot"
+  },
+  "result": {
+    "id": "incremental:tin_block",
+    "count": 1
+  }
+}

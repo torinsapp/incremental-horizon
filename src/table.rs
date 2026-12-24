@@ -1,0 +1,212 @@
+//! The transmutation table: a chest menu the server draws. The top five rows list what the
+//! player has learned; a click there buys items with EMC. A click on a stack in the player's own
+//! inventory burns it for EMC and learns the item.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use mod_api::{HostTransaction, ItemPlace, ItemStack, MenuReplace, ServerHost, Text};
+
+use crate::util::{bar, fmt, max_stack, stack_id, stack_of};
+use crate::{emc, guide, state};
+
+pub const PAGE: usize = 45;
+
+/// The menu a player has open, by player UUID.
+#[derive(Clone, Copy)]
+pub enum Open {
+    Table { window: i32, page: usize },
+    Guide { window: i32, chapter: usize },
+}
+
+pub static OPEN: Mutex<Option<HashMap<u128, Open>>> = Mutex::new(None);
+
+pub fn set_open(player: u128, open: Option<Open>) {
+    if let Ok(mut map) = OPEN.lock() {
+        let map = map.get_or_insert_with(HashMap::new);
+        match open {
+            Some(open) => {
+                map.insert(player, open);
+            }
+            None => {
+                map.remove(&player);
+            }
+        }
+    }
+}
+
+pub fn get_open(player: u128) -> Option<Open> {
+    OPEN.lock().ok().and_then(|map| map.as_ref().and_then(|m| m.get(&player).copied()))
+}
+
+/// A named stack used as a button or a label.
+pub fn button(host: &dyn ServerHost, item: &str, name: &str, lore: &[String]) -> Option<ItemStack> {
+    let mut stack = stack_of(host, item, 1)?;
+    let lore: Vec<Text> = lore.iter().map(|l| Text::literal(l.clone())).collect();
+    let _ = stack.set_display(host, Some(&Text::literal(name.to_owned())), &lore);
+    Some(stack)
+}
+
+fn items(host: &mut dyn ServerHost, player: u128, page: usize) -> Vec<Option<ItemStack>> {
+    let profile = state::profile(host, player).unwrap_or_default();
+    let mut out: Vec<Option<ItemStack>> = vec![None; 54];
+    for (i, id) in profile.known.iter().skip(page * PAGE).take(PAGE).enumerate() {
+        if let Some(mut stack) = stack_of(host, id, 1) {
+            let lore = [
+                Text::literal(format!("{} EMC each", fmt(emc::value(id)))),
+                Text::literal("Click: 1   Right click: 16   Shift click: a stack".to_owned()),
+            ];
+            let _ = stack.set_display(host, None, &lore);
+            out[i] = Some(stack);
+        }
+    }
+    let pages = profile.known.len().div_ceil(PAGE).max(1);
+    out[45] = button(host, "minecraft:arrow", "Previous page", &[]);
+    out[49] = button(
+        host,
+        "minecraft:nether_star",
+        &format!("EMC: {}", fmt(profile.emc)),
+        &[
+            format!("Page {} of {}", page + 1, pages),
+            "Click a stack in your inventory to burn it for EMC.".to_owned(),
+            "The first one you burn is learned. Right click burns one.".to_owned(),
+        ],
+    );
+    out[53] = button(host, "minecraft:arrow", "Next page", &[]);
+    out
+}
+
+pub fn open(host: &mut dyn ServerHost, player: u128) {
+    let shown = items(host, player, 0);
+    let title = Text::literal("Transmutation".to_owned());
+    if let Ok(Some(window)) = host.open_menu(player, 6, title, shown, MenuReplace::CloseFirst) {
+        set_open(player, Some(Open::Table { window, page: 0 }));
+    }
+}
+
+fn refresh(host: &mut dyn ServerHost, player: u128, window: i32, page: usize) {
+    let shown = items(host, player, page);
+    let _ = host.menu_set_items(player, window, shown);
+    set_open(player, Some(Open::Table { window, page }));
+}
+
+/// `menu_clicked` for any menu the mod has open for this player.
+pub fn clicked(host: &mut dyn ServerHost, player: u128, window: i32, slot: i32, button: i32, mode: i32) {
+    match get_open(player) {
+        Some(Open::Table { window: w, page }) if w == window => {
+            table_click(host, player, window, page, slot, button, mode);
+        }
+        Some(Open::Guide { window: w, chapter }) if w == window => {
+            guide::clicked(host, player, window, chapter, slot);
+        }
+        _ => {}
+    }
+}
+
+pub fn closed(player: u128, window: i32) {
+    match get_open(player) {
+        Some(Open::Table { window: w, .. }) | Some(Open::Guide { window: w, .. }) if w == window => {
+            set_open(player, None);
+        }
+        _ => {}
+    }
+}
+
+fn table_click(
+    host: &mut dyn ServerHost,
+    player: u128,
+    window: i32,
+    page: usize,
+    slot: i32,
+    button: i32,
+    mode: i32,
+) {
+    let Some(who) = host.player(player) else {
+        return;
+    };
+    if slot < 0 {
+        return;
+    }
+    let slot = slot as usize;
+    let profile = state::profile(host, player).unwrap_or_default();
+    if slot < PAGE {
+        let Some(id) = profile.known.get(page * PAGE + slot).cloned() else {
+            return;
+        };
+        let value = emc::value(&id);
+        if value == 0 {
+            return;
+        }
+        let limit = max_stack(host, &id);
+        let want = if mode == 1 {
+            limit
+        } else if button == 1 {
+            limit.min(16)
+        } else {
+            1
+        };
+        let afford = u32::try_from(profile.emc / value).unwrap_or(u32::MAX);
+        let count = want.min(afford);
+        if count == 0 {
+            bar(host, who, format!("Not enough EMC: one costs {}", fmt(value)));
+            return;
+        }
+        let Some(stack) = stack_of(host, &id, count) else {
+            return;
+        };
+        if who.give_stack(host, stack).is_ok() {
+            state::update(host, player, |p| {
+                p.emc = p.emc.saturating_sub(value * u128::from(count));
+            });
+        }
+        refresh(host, player, window, page);
+        return;
+    }
+    if slot == 45 || slot == 53 {
+        let pages = profile.known.len().div_ceil(PAGE).max(1);
+        let page = if slot == 45 {
+            page.saturating_sub(1)
+        } else {
+            (page + 1).min(pages - 1)
+        };
+        refresh(host, player, window, page);
+        return;
+    }
+    if slot < 54 {
+        return;
+    }
+    // The player's own inventory: burn the stack.
+    let Some(menu) = host.menu(player, window) else {
+        return;
+    };
+    let place = ItemPlace::MenuSlot { menu, slot };
+    let Some(stack) = place.stack(host) else {
+        return;
+    };
+    let id = stack_id(host, &stack);
+    let value = emc::value(&id);
+    if value == 0 {
+        bar(host, who, "That has no EMC value.");
+        return;
+    }
+    let Some(resource) = place.resource(host) else {
+        return;
+    };
+    let count = if button == 1 { 1 } else { stack.count() };
+    let moved = host.transaction(|host, tx| {
+        if place.extract(host, tx, &resource, count) == count {
+            Ok(())
+        } else {
+            Err(())
+        }
+    });
+    if moved.is_ok() {
+        state::update(host, player, |p| {
+            p.emc = p.emc.saturating_add(value * u128::from(count));
+            if !p.known.contains(&id) {
+                p.known.push(id.clone());
+            }
+        });
+    }
+    refresh(host, player, window, page);
+}

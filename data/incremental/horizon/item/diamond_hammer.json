@@ -1,0 +1,6 @@
+{
+  "template": "minecraft:diamond_pickaxe",
+  "components": {
+    "minecraft:unbreakable": {}
+  }
+}

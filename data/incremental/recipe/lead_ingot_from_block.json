@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "incremental:lead_block"
+  ],
+  "result": {
+    "id": "incremental:lead_ingot",
+    "count": 9
+  }
+}

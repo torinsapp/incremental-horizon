@@ -1,0 +1,12 @@
+[package]
+name = "incremental"
+version = "0.1.0"
+edition = "2024"
+description = "Incremental for Horizon: EMC rooms"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
