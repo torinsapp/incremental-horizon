@@ -6,43 +6,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::RwLock;
 
+use crate::vanilla::VANILLA;
+
 const BASE: &[(&str, u128)] = &[
-    // Vanilla. Ores are worth nothing: they have to be smelted first.
-    ("minecraft:cobblestone", 1),
-    ("minecraft:stone", 1),
-    ("minecraft:stone_bricks", 1),
-    ("minecraft:dirt", 1),
-    ("minecraft:sand", 1),
-    ("minecraft:glass", 1),
-    ("minecraft:gravel", 4),
-    ("minecraft:flint", 4),
-    ("minecraft:stick", 4),
-    ("minecraft:string", 12),
-    ("minecraft:white_wool", 48),
-    ("minecraft:charcoal", 32),
-    ("minecraft:obsidian", 64),
-    ("minecraft:redstone", 64),
-    ("minecraft:redstone_block", 576),
-    ("minecraft:coal", 128),
-    ("minecraft:coal_block", 1152),
+    // Vanilla items ProjectE's own dump does not carry under a 26.3 name.
     ("minecraft:copper_ingot", 128),
     ("minecraft:copper_block", 1152),
-    ("minecraft:iron_nugget", 28),
-    ("minecraft:iron_ingot", 256),
-    ("minecraft:iron_block", 2304),
     ("minecraft:shears", 512),
-    ("minecraft:bucket", 768),
-    ("minecraft:compass", 1088),
-    ("minecraft:glowstone_dust", 384),
-    ("minecraft:glowstone", 1536),
-    ("minecraft:gold_nugget", 227),
-    ("minecraft:gold_ingot", 2048),
-    ("minecraft:gold_block", 18432),
-    ("minecraft:clock", 8256),
-    ("minecraft:diamond", 8192),
-    ("minecraft:diamond_block", 73728),
-    ("minecraft:emerald", 16384),
-    ("minecraft:emerald_block", 147_456),
     // Metals. Their dusts are worth nothing until smelted.
     ("incremental:tin_ingot", 256),
     ("incremental:tin_block", 2304),
@@ -51,19 +21,17 @@ const BASE: &[(&str, u128)] = &[
     ("incremental:lead_ingot", 512),
     ("incremental:lead_block", 4608),
     ("incremental:silicon", 32),
-    // Two iron nuggets, glass, two iron ingots and redstone.
-    ("incremental:servo", 633),
-    ("incremental:fast_servo", 152_697),
-    // Two tin ingots and glass make six.
-    ("incremental:item_duct", 85),
+    ("incremental:servo", 316),
+    ("incremental:fast_servo", 152_380),
+    ("incremental:item_duct", 117),
     ("incremental:ghost_ingot", 152_064),
     ("incremental:infused_thread", 1000),
     ("incremental:infused_dust", 1000),
     ("incremental:infused_ingot", 2000),
     ("incremental:infused_cloth", 4000),
     ("incremental:infused_block", 18_000),
-    ("incremental:elder_block", 148_000),
-    ("incremental:terra_block", 1_185_000),
+    ("incremental:elder_block", 147_987),
+    ("incremental:terra_block", 1_184_868),
     ("incremental:binding_dust_low", 3),
     ("incremental:binding_dust_medium", 8),
     ("incremental:binding_dust_high", 118),
@@ -78,6 +46,8 @@ const BASE: &[(&str, u128)] = &[
     ("incremental:red_matter", 466_944),
     // Four dark matter, two glowstone, two obsidian and a clock.
     ("incremental:time_watch", 568_512),
+    ("incremental:stone_table", 8),
+    ("incremental:tome", 3_377_733_550_352_128),
 ];
 
 /// The matter tiers: the first is six eternal fuel and three red matter, each next one is nine
@@ -92,7 +62,11 @@ static VALUES: RwLock<Option<HashMap<String, u128>>> = RwLock::new(None);
 
 /// Build the table again: the built-in values, then the pack's file over them.
 pub fn load(config: &Path) {
-    let mut map: HashMap<String, u128> = BASE.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
+    let mut map: HashMap<String, u128> = VANILLA
+        .iter()
+        .chain(BASE)
+        .map(|(k, v)| ((*k).to_owned(), *v))
+        .collect();
     let mut tier = MATTER_BASE;
     let mut tiers = [0u128; 12];
     for (i, name) in MATTER.iter().enumerate() {

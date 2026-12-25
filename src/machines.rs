@@ -165,6 +165,13 @@ fn recipe(block: &str, input: &str) -> Option<&'static Recipe> {
     recipes(block).iter().find(|r| r.input == input)
 }
 
+/// The rule a machine works `input` by, if it takes it: with the ore augment a furnace takes ores
+/// only.
+fn accepts(block: &str, nbt: &Compound, input: &str) -> Option<&'static Recipe> {
+    let ores_only = block == FURNACE && get_i(nbt, "Aug") != 0;
+    recipe(block, input).filter(|_| !ores_only || input.ends_with("_ore"))
+}
+
 fn is_machine(block: &str) -> bool {
     matches!(block, FURNACE | CRUSHER | SMELTER)
 }
@@ -221,12 +228,12 @@ pub fn offer(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], item: &s
         LINK => link_accept(host, level, pos, item, count),
         CRATE => crate_drop(host, level, pos, item, count),
         _ if is_machine(&block) => {
-            if recipe(&block, item).is_none() {
-                return 0;
-            }
             let Some(nbt) = data(host, level, pos) else {
                 return 0;
             };
+            if accepts(&block, &nbt, item).is_none() {
+                return 0;
+            }
             let held = get_s(&nbt, "In");
             let have = get_i(&nbt, "InN").max(0) as u32;
             if have > 0 && held != item {
@@ -463,8 +470,7 @@ fn machine_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i
     let mut have = get_i(nbt, "InN").max(0) as u32;
     let power = machine_power(block, nbt);
     let augmented = block == FURNACE && get_i(nbt, "Aug") != 0;
-    // With the ore augment a furnace takes ores only.
-    let rule = recipe(block, &input).filter(|_| !augmented || input.ends_with("_ore"));
+    let rule = accepts(block, nbt, &input);
     if have > 0 && power > 0 {
         if let Some(rule) = rule {
             let mut balls = get_i(nbt, "Balls").max(0);
@@ -636,6 +642,21 @@ fn take_from_hand(host: &mut dyn ServerHost, player: u128, count: u32) -> bool {
 
 fn give(host: &mut dyn ServerHost, who: PlayerRef, item: &str, count: u32) -> bool {
     stack_of(host, item, count).is_some_and(|stack| who.give_stack(host, stack).is_ok())
+}
+
+/// Drop the servo of the duct at `pos`, which a player is breaking.
+pub fn drop_servo(host: &mut dyn ServerHost, pos: [i32; 3]) {
+    let Some(level) = host.level("minecraft:overworld") else {
+        return;
+    };
+    let item = match data(host, level, pos).map(|nbt| get_i(&nbt, "Servo")) {
+        Some(1) => "incremental:servo",
+        Some(2) => "incremental:fast_servo",
+        _ => return,
+    };
+    if let Some(stack) = stack_of(host, item, 1) {
+        let _ = level.pop_resource(host, pos, stack);
+    }
 }
 
 fn machine_status(block: &str, nbt: &Compound) -> String {
@@ -850,7 +871,7 @@ fn machine_click(
     }
     if held_n > 0 {
         // Put the held stack in.
-        if recipe(block, held_id).is_none() {
+        if accepts(block, &nbt, held_id).is_none() {
             bar(host, who, "This machine has no use for that");
             return;
         }
@@ -888,6 +909,12 @@ fn machine_click(
         return;
     }
     bar(host, who, machine_status(block, &nbt));
+}
+
+/// Whether a click with `item` on `block` is meant to place it there: collectors go on a link and
+/// ducts on a drawer, so the block must not take the click for itself.
+pub fn goes_on(item: &str, block: &str) -> bool {
+    matches!((item, block), (COLLECTOR | EMC_COLLECTOR, LINK) | (DUCT, DRAWER))
 }
 
 /// Whether `block` is one whose right click the mod answers.

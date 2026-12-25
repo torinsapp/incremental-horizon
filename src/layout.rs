@@ -8,6 +8,7 @@
 //! b 0 0 0 minecraft:white_concrete          a block (any block state string)
 //! drawer 4 4 29 minecraft:iron_ore          what an Endless Drawer at that place gives
 //! items 4 2 19 0 64 minecraft:cobblestone   a stack in a container's slot
+//! items 4 2 19 1 64 a:b {"x:y":1b}          the same with components (SNBT without spaces)
 //! int 4 2 29 Lvl 0                          a number in one of the mod's machines
 //! ```
 
@@ -16,7 +17,7 @@ use std::path::Path;
 use std::sync::RwLock;
 
 use mod_api::{
-    BlockState, BlockUpdateFlags, Compound, GameMode, HostTransaction, LevelRef, ServerHost,
+    BlockState, BlockUpdateFlags, Compound, GameMode, HostTransaction, ItemPlace, ItemResource, LevelRef, ServerHost,
 };
 
 use crate::util::{block_id, offset, parse_state, set_i, set_s, stack_of, tell};
@@ -31,7 +32,7 @@ pub struct Layout {
     pub spawn: [i32; 3],
     pub blocks: Vec<([i32; 3], String)>,
     pub drawers: Vec<([i32; 3], String)>,
-    pub items: Vec<([i32; 3], u32, u32, String)>,
+    pub items: Vec<([i32; 3], u32, u32, String, Option<String>)>,
     pub ints: Vec<([i32; 3], String, i32)>,
 }
 
@@ -57,9 +58,10 @@ pub fn load(config: &Path) {
                 ("spawn", _) => layout.spawn = at,
                 ("b", [state]) => layout.blocks.push((at, (*state).to_owned())),
                 ("drawer", [item]) => layout.drawers.push((at, (*item).to_owned())),
-                ("items", [slot, count, item]) => {
+                ("items", [slot, count, item, components @ ..]) => {
                     if let (Ok(slot), Ok(count)) = (slot.parse(), count.parse()) {
-                        layout.items.push((at, slot, count, (*item).to_owned()));
+                        let components = components.first().map(|c| (*c).to_owned());
+                        layout.items.push((at, slot, count, (*item).to_owned(), components));
                     }
                 }
                 ("int", [key, value]) => {
@@ -119,16 +121,32 @@ fn ensure_built(host: &mut dyn ServerHost, level: LevelRef) -> Option<bool> {
         set_i(&mut change, key, *value);
         machines::merge(host, level, offset(ORIGIN, *at), change);
     }
-    for (at, slot, count, item) in &layout.items {
-        let Some(entity) = host.block_entity(level, offset(ORIGIN, *at)) else {
+    let mut missing = 0;
+    for (at, slot, count, item, components) in &layout.items {
+        let stack = match components {
+            Some(c) => host.item_from_snbt(&format!("{{id:\"{item}\",count:{count},components:{c}}}")),
+            None => stack_of(host, item, *count),
+        };
+        let Some(stack) = stack else {
             continue;
         };
-        let Some(stack) = stack_of(host, item, *count) else {
-            continue;
+        // Chests and hoppers are the game's own containers: they fill through their item handler.
+        let place = ItemPlace::BlockEntity {
+            level,
+            pos: offset(ORIGIN, *at),
+            side: None,
+            slot: *slot as usize,
         };
-        let _ = host.transaction(|host, tx| {
-            entity.set_item_slot(host, tx, *slot, Some(stack)).map(|_| ()).map_err(|_| ())
+        let resource = ItemResource::of(&stack);
+        let filled = host.transaction(|host, tx| {
+            if place.insert(host, tx, &resource, *count) == *count { Ok(()) } else { Err(()) }
         });
+        if filled.is_err() {
+            missing += 1;
+        }
+    }
+    if missing > 0 {
+        eprintln!("incremental: {missing} stacks of the room could not be put in their container");
     }
     Some(true)
 }

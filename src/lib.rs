@@ -12,6 +12,7 @@ mod machines;
 mod state;
 mod table;
 mod util;
+mod vanilla;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ use mod_api::{
     Host, HostSide, InteractionResult, ItemPart, MenuClickedEvent, MenuClosedEvent,
     OnBlockPlacedByEvent, PlayerRespawnedEvent, RegisterCommandsEvent, Registrar,
     RegistrationContext, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent,
-    InstanceDirectory, ServerHost, ServerStartedEvent, ServerTickEvent, ServerTickPhase, Text,
+    InstanceDirectory, OnDestroyedByPlayerEvent, ServerHost, ServerStartedEvent, ServerTickEvent, ServerTickPhase, Text,
 };
 
 use util::{bar_quiet, block_id, fmt, set_s, stack_id};
@@ -48,6 +49,21 @@ impl BlockEntityPart for EntityPart {
         if !machines::tick(host, self.block, event.pos, &mut event.entity.nbt) {
             *event.reply = BlockEntityTickReply::Unchanged;
         }
+    }
+}
+
+/// A broken duct gives back the servo fitted to it.
+struct DuctPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for DuctPart {
+    fn on_destroyed_by_player(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut OnDestroyedByPlayerEvent<'_>,
+    ) -> Option<bool> {
+        machines::drop_servo(host, event.pos);
+        None
     }
 }
 
@@ -107,6 +123,8 @@ impl Hooks for Mod {
             let kind = r.block_entity_type(name).blocks(&[block]).build();
             let _ = r.block_entity_part(&kind, EntityPart { block, ticks: *ticks });
         }
+        let duct = r.block_key(machines::DUCT);
+        r.block_part(duct, DuctPart);
         for block in [machines::LINK, machines::EMC_COLLECTOR, machines::FLOWER] {
             let key = r.item_key(block);
             r.item_part(key, OwnerPart);
@@ -231,7 +249,10 @@ impl Hooks for Mod {
             }
             _ => {
                 let block = block_id(host, level, click.pos);
-                machines::answers(&block) && machines::interact(host, level, click.pos, click.player, held)
+                let item = held.as_ref().map_or("", |(item, _)| item.as_str());
+                machines::answers(&block)
+                    && !machines::goes_on(item, &block)
+                    && machines::interact(host, level, click.pos, click.player, held)
             }
         };
         if used {

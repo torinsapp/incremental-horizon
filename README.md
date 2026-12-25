@@ -40,7 +40,8 @@ the mods that pack uses.
 
 ## Values
 
-EMC follows the usual equivalent-exchange scale, and every recipe of the mod costs exactly what it makes:
+EMC follows the usual equivalent-exchange scale, and no recipe of the mod makes EMC out of nothing (`src/vanilla.rs`
+holds the vanilla items):
 
 | | EMC |
 |---|---|
@@ -82,9 +83,15 @@ build it; native mods have to be allowed on that launcher (`--trust-native-code`
 
 ## What was checked
 
-On the Nightly above, in a real game: the mod builds; the room builds and a new player lands in it in adventure
-mode with the guide; drawer, stone table (burn, learn, buy), servo and duct, furnace and link produce EMC; ores,
-dusts and red matter blocks are refused by the table while a time watch and matter give their values; the
-catalyst stone stays in the grid; a crusher with a capacitor and grinding balls feeds an alloy smelter and a
-link through a conduit; a guide entry gives its reward. Not played: the pool, crate, collector, pedestal, EMC
-collector and flower, the later tools, and the rooms from start to finish.
+On the Nightly above, in a real game, station by station with items given by command (not one unassisted run from
+start to finish):
+
+- The room builds with its chests and hoppers filled, and a new player lands in it in adventure mode.
+- Drawer, stone table, servo, duct, conduit, furnace, crusher, alloy smelter and link; furnace kits and the ore
+  augment; grinding balls.
+- Crate, mana pool and item collector feeding a link; EMC collector and EMC flower at their stated rates; a watch
+  on a pedestal makes the collector exactly 19 times as fast.
+- The three hammers, the glass pick (a broken duct gives back its servo) and the maul each break their block. The
+  charged terra pick was crafted, not used on its diamond block.
+- Every entry of the guide completes, and the last ones turn on survival mode.
+- EMC, machines and the room are the same after saving and loading the world.
