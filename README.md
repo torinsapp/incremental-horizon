@@ -14,7 +14,7 @@ the mods that pack uses.
 |---|---|
 | Horizon mod id | `incremental` |
 | Kind | native mod (Rust, `api = "0.2"`) |
-| Works on | Horizon Nightly 2026-12-20 (`c666da0`), for Minecraft 26.3, and on no other. The launcher does not offer it any more, and the mod has not been moved to the Nightlies for Minecraft 26.4.1 yet. |
+| Works on | Horizon Nightly 2026-12-20 (`c666da0`), for Minecraft 26.3, and on no other. The launcher does not offer it any more: [how to get it](https://github.com/torinsapp/incrementalcraft-horizon#getting-that-nightly). The mod has not been moved to the Nightlies for Minecraft 26.4.1 yet. |
 | Status | playable; checked in game, see below |
 | Licence | none chosen yet |
 
