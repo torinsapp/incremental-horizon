@@ -1,6 +1,7 @@
 """Generate this mod's declared content from one table: block and item declarations, models,
-blockstates, item definitions, loot tables, the pickaxe tag, the creative tab, en_us.json and
-procedural 16x16 textures (drawn here; no art from any other mod).
+blockstates, item definitions, loot tables, the pickaxe tag, the creative tab, menu types,
+en_us.json, procedural 16x16 textures and the parts of the machine screens (all drawn here; no
+art from any other mod).
 
     python tools/gen_content.py   (needs Pillow)
 
@@ -39,6 +40,8 @@ BLOCKS = [
     ("terra_block", "Terra Block", "plain", (90, 220, 90), {"hardness": 4.0}),
     ("dark_matter_block", "Dark Matter Block", "plain", (36, 20, 48), {"hardness": 4.0}),
     ("red_matter_block", "Red Matter Block", "plain", (150, 16, 24), {"hardness": 5.0}),
+    ("energy_cell", "Endless Energy Cell", "machine", (110, 40, 44), {"glyph": "Z", "accent": (255, 110, 80)}),
+    ("energy_duct", "Energy Duct", "duct", (74, 60, 64), {"accent": (235, 70, 56)}),
 ]
 
 MATTER = [("magenta", (230, 60, 200)), ("pink", (250, 150, 190)), ("purple", (150, 60, 200)),
@@ -50,12 +53,14 @@ ITEMS = [
     ("tin_ingot", "Tin Ingot", "ingot", (200, 215, 225), {}),
     ("silver_ingot", "Silver Ingot", "ingot", (228, 240, 248), {}),
     ("lead_ingot", "Lead Ingot", "ingot", (100, 105, 135), {}),
+    ("nickel_ingot", "Nickel Ingot", "ingot", (225, 220, 170), {}),
     ("iron_dust", "Iron Dust", "dust", (215, 215, 215), {}),
     ("copper_dust", "Copper Dust", "dust", (225, 130, 80), {}),
     ("tin_dust", "Tin Dust", "dust", (200, 215, 225), {}),
     ("gold_dust", "Gold Dust", "dust", (250, 215, 60), {}),
     ("silver_dust", "Silver Dust", "dust", (228, 240, 248), {}),
     ("lead_dust", "Lead Dust", "dust", (100, 105, 135), {}),
+    ("nickel_dust", "Nickel Dust", "dust", (225, 220, 170), {}),
     ("silicon", "Silicon", "ingot", (70, 70, 84), {}),
     ("charged_dust", "Charged Dust", "dust", (110, 120, 130), {}),
     ("capacitor", "Capacitor", "card", (200, 150, 60), {}),
@@ -105,7 +110,25 @@ GLYPHS = {
     "O": [".###.", "#...#", "#...#", "#...#", ".###."], "P": ["####.", "#...#", "####.", "#....", "#...."],
     "I": ["#####", "..#..", "..#..", "..#..", "#####"], "M": ["#...#", "##.##", "#.#.#", "#...#", "#...#"],
     "E": ["#####", "#....", "###..", "#....", "#####"], "W": ["#...#", "#...#", "#.#.#", "##.##", "#...#"],
+    "Z": ["..##.", ".##..", "#####", "..##.", ".##.."],
 }
+
+# The menu types of the blocks with a screen: slots of the block, the numbers the screen shows, and
+# the slots players only take from. `src/works.rs` and `src/link.rs` say what each is for.
+MENUS = {
+    "furnace": {"slots": 3, "data_slots": 10, "results": [1]},
+    "crusher": {"slots": 7, "data_slots": 10, "results": [1, 2, 3, 4]},
+    "alloy_smelter": {"slots": 5, "data_slots": 10, "results": [3]},
+    "emc_link": {"slots": 18, "data_slots": 9, "results": []},
+}
+
+# What the screens draw besides the game's own panel and slots: an arrow, empty and full, and
+# the outline of what goes in a special slot.
+ARROW = ["........................", "...............##.......", "...............###......", "...............####.....",
+         "...............#####....", ".###################....", ".####################...", ".#####################..",
+         ".#####################..", ".####################...", ".###################....", "...............#####....",
+         "...............####.....", "...............###......", "...............##.......", "........................"]
+SLOT_ICONS = {"slot_ball": "orb", "slot_card": "card"}
 
 SHAPES = {
     "ingot": ["................", "................", "................", "................", "......########..",
@@ -230,6 +253,27 @@ def item_texture(style, colour):
     return im
 
 
+def arrow_sprite(colour):
+    im = Image.new("RGBA", (24, 16), (0, 0, 0, 0))
+    for y, row in enumerate(ARROW):
+        for x, ch in enumerate(row):
+            if ch == "#":
+                im.putpixel((x, y), colour + (255,))
+    return im
+
+
+def slot_icon(style):
+    """The outline of an item, as the game marks its own empty armour slots."""
+    im = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    for y, row in enumerate(SHAPES[style]):
+        for x, ch in enumerate(row):
+            if ch == "#":
+                im.putpixel((x, y), (85, 85, 85, 255))
+            elif ch == "+":
+                im.putpixel((x, y), (120, 120, 120, 255))
+    return im
+
+
 def shaped(result, pattern, key, count=1):
     return {"type": "minecraft:crafting_shaped", "category": "misc", "pattern": pattern,
             "key": {k: (v if ":" in v else f"{NS}:{v}") for k, v in key.items()},
@@ -303,14 +347,9 @@ def main():
         write(assets / "items" / f"{bid}.json", {"model": {"type": "minecraft:model", "model": f"{NS}:item/{bid}"}})
         (assets / "textures" / "block").mkdir(parents=True, exist_ok=True)
         block_texture(style, colour, extra, i).save(assets / "textures" / "block" / f"{bid}.png")
-        entry = {"type": "minecraft:item", "name": f"{NS}:{bid}"}
-        place_on = {"item_duct": f"{NS}:source_drawer", "item_collector": f"{NS}:emc_link"}.get(bid)
-        if place_on:
-            entry["functions"] = [{"function": "minecraft:set_components",
-                                   "components": {"minecraft:can_place_on": [{"blocks": place_on}]}}]
         write(data / "loot_table" / "blocks" / f"{bid}.json", {
             "type": "minecraft:block",
-            "pools": [{"rolls": 1, "entries": [entry]}]})
+            "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": f"{NS}:{bid}"}]}]})
         lang[f"block.{NS}.{bid}"] = name
         tab.append(f"{NS}:{bid}")
     for iid, name, style, colour, extra in ITEMS:
@@ -335,13 +374,21 @@ def main():
           {"title": "Incremental", "icon": f"{NS}:stone_table", "items": tab})
     write(ROOT / "data" / "minecraft" / "tags" / "block" / "mineable" / "pickaxe.json",
           {"replace": False, "values": [f"{NS}:{b[0]}" for b in BLOCKS]})
+    for name, menu in MENUS.items():
+        write(data / "horizon" / "menu" / f"{name}.json", menu)
+    sprites = assets / "textures" / "gui" / "sprites"
+    sprites.mkdir(parents=True, exist_ok=True)
+    arrow_sprite((139, 139, 139)).save(sprites / "arrow_empty.png")
+    arrow_sprite((255, 255, 255)).save(sprites / "arrow_full.png")
+    for name, style in SLOT_ICONS.items():
+        slot_icon(style).save(sprites / f"{name}.png")
     write(assets / "lang" / "en_us.json", lang)
     recipes = data / "recipe"
     if recipes.exists():
         shutil.rmtree(recipes)
     for name, recipe in RECIPES.items():
         write(recipes / f"{name}.json", recipe)
-    print(f"{len(BLOCKS)} blocks, {len(ITEMS)} items")
+    print(f"{len(BLOCKS)} blocks, {len(ITEMS)} items, {len(MENUS)} menus")
 
 
 if __name__ == "__main__":

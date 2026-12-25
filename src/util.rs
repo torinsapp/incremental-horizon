@@ -10,13 +10,6 @@ use mod_api::{
     StateConstraint, Tag, Text,
 };
 
-pub const NS: &str = "incremental";
-
-/// `incremental:<path>`.
-pub fn id(path: &str) -> String {
-    format!("{NS}:{path}")
-}
-
 pub fn tag<'a>(nbt: &'a Compound, key: &str) -> Option<&'a Tag> {
     let units: Vec<u16> = key.encode_utf16().collect();
     nbt.iter()
@@ -127,6 +120,15 @@ pub fn parse_state(host: &dyn ServerHost, text: &str) -> Option<BlockState> {
         .map(|(name, value)| StateConstraint::new(name.trim(), value.trim()))
         .collect();
     BlockState::of(&host.block_states(), key, &constraints).ok()
+}
+
+/// `before`, the item's name and `after` as one line. Each player's game writes the name in its
+/// own language.
+pub fn named(host: &dyn Host, before: impl Into<String>, id: &str, after: &str) -> Text {
+    let name = stack_of(host, id, 1)
+        .and_then(|stack| host.hover_name_text(&stack).ok())
+        .unwrap_or_else(|| Text::literal(id.to_owned()));
+    Text::literal(before.into()).append(name).append(Text::literal(after.to_owned()))
 }
 
 pub fn tell(host: &mut dyn ServerHost, player: PlayerRef, line: impl Into<String>) {

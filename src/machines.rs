@@ -1,27 +1,29 @@
-//! The blocks that move and make things: endless drawers, ducts with servos, the powered
-//! furnace, crusher and alloy smelter, the EMC link, the open crate, the mana pool, the item
-//! collector, the pedestal and the EMC generators.
+//! The blocks that move things: endless drawers, ducts with servos, the open crate, the mana pool,
+//! the item collector, the pedestal and the EMC generators. The machines that work items are in
+//! `works.rs`, the EMC link in `link.rs`.
 //!
-//! Every block here is the mod's own, so they hand items to each other directly (`offer`)
-//! rather than through item capabilities. A machine keeps one input stack, one output stack and
-//! one by-product stack in its saved compound.
+//! The mod's own blocks hand items to each other directly (`offer`). Anything else is reached
+//! through the game's item capability: a drawer shows its item to hoppers and cables that way, a
+//! link, a crate and a duct take items from them, and ducts and machines fill a chest or another
+//! mod's block with it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use mod_api::{
-    Compound, Hand, Host, HostTransaction, ItemPlace, LevelRef, PlayerRef, RemovalReason,
-    ServerHost,
+    Compound, Direction, GameMode, Hand, Host, HostTransaction, ITEMS, ItemPlace, ItemResource,
+    ItemStack, LevelHost, LevelRef, PlayerRef, Registrar, RemovalReason, ResourceHandler,
+    ServerHost, Tag, Transaction,
 };
 
 use crate::util::{
-    bar, block_id, fmt, get_i, get_i_or, get_s, id, max_stack, offset, set_i, set_s, stack_id,
-    stack_of, SIDES,
+    bar, block_id, fmt, get_i, get_s, max_stack, offset, set_i, set_s, stack_id, stack_of, SIDES,
 };
-use crate::{emc, state, table};
+use crate::link::{self, LINK};
+use crate::power::{self, CELL, ENERGY_DUCT};
+use crate::{emc, table, works};
 
 pub const TABLE: &str = "incremental:stone_table";
-pub const LINK: &str = "incremental:emc_link";
 pub const DRAWER: &str = "incremental:source_drawer";
 pub const DUCT: &str = "incremental:item_duct";
 pub const CONDUIT: &str = "incremental:conduit";
@@ -41,11 +43,23 @@ const FLOWER_RATE: u128 = 48_000_000_000_000;
 /// Extra work a pedestal holding a watch gives each machine in reach, per pedestal.
 const WATCH_BONUS: i64 = 18;
 const WATCH_REACH: i32 = 4;
+/// The most ducts in one line.
+const LONGEST: usize = 512;
+/// How far an item can fall into a mana pool, from an open crate above it.
+const POOL_DROP: i32 = 3;
 
-/// Pedestals holding a watch: position to the game time their effect runs out.
-static PEDESTALS: Mutex<Option<HashMap<[i32; 3], i64>>> = Mutex::new(None);
+/// Pedestals holding a watch: where they stand, to the game time their effect runs out.
+static PEDESTALS: Mutex<Option<HashMap<(LevelRef, [i32; 3]), i64>>> = Mutex::new(None);
 
-fn boost(pos: [i32; 3], now: i64) -> i64 {
+/// Forget the watches of the world that was open before.
+pub fn forget() {
+    if let Ok(mut map) = PEDESTALS.lock() {
+        *map = None;
+    }
+}
+
+/// The extra turns the watches in reach give the block at `pos` in this tick.
+pub fn boost(level: LevelRef, pos: [i32; 3], now: i64) -> i64 {
     let Ok(map) = PEDESTALS.lock() else {
         return 0;
     };
@@ -54,95 +68,12 @@ fn boost(pos: [i32; 3], now: i64) -> i64 {
     };
     let near = map
         .iter()
-        .filter(|(at, until)| {
-            **until >= now && (0..3).all(|i| (at[i] - pos[i]).abs() <= WATCH_REACH)
+        .filter(|((there, at), until)| {
+            *there == level && **until >= now && (0..3).all(|i| (at[i] - pos[i]).abs() <= WATCH_REACH)
         })
         .count();
     WATCH_BONUS * near as i64
 }
-
-// ---------------------------------------------------------------------------
-// Recipes
-// ---------------------------------------------------------------------------
-
-struct Recipe {
-    input: &'static str,
-    output: &'static str,
-    count: u32,
-    /// Chance in percent of one more of the output.
-    bonus: u32,
-    /// A by-product and its chance in percent.
-    extra: Option<(&'static str, u32)>,
-    /// What the work costs; a machine spends so much each tick.
-    energy: i64,
-    /// Whether a grinding ball multiplies the output itself, not only the chances.
-    grind: bool,
-}
-
-const fn r(input: &'static str, output: &'static str, count: u32) -> Recipe {
-    Recipe { input, output, count, bonus: 0, extra: None, energy: 2000, grind: true }
-}
-
-const fn mill(
-    input: &'static str,
-    output: &'static str,
-    count: u32,
-    bonus: u32,
-    extra: Option<(&'static str, u32)>,
-    energy: i64,
-) -> Recipe {
-    Recipe { input, output, count, bonus, extra, energy, grind: true }
-}
-
-const SMELT: &[Recipe] = &[
-    r("minecraft:cobblestone", "minecraft:stone", 1),
-    r("minecraft:sand", "minecraft:glass", 1),
-    r("minecraft:iron_ore", "minecraft:iron_ingot", 1),
-    r("minecraft:raw_iron", "minecraft:iron_ingot", 1),
-    r("minecraft:copper_ore", "minecraft:copper_ingot", 1),
-    r("minecraft:raw_copper", "minecraft:copper_ingot", 1),
-    r("minecraft:gold_ore", "minecraft:gold_ingot", 1),
-    r("minecraft:raw_gold", "minecraft:gold_ingot", 1),
-    r("minecraft:redstone_ore", "minecraft:redstone", 1),
-    r("minecraft:coal_ore", "minecraft:coal", 1),
-    r("minecraft:emerald_ore", "minecraft:emerald", 1),
-    r("minecraft:diamond_ore", "minecraft:diamond", 1),
-    r("incremental:tin_ore", "incremental:tin_ingot", 1),
-    r("incremental:silver_ore", "incremental:silver_ingot", 1),
-    r("incremental:iron_dust", "minecraft:iron_ingot", 1),
-    r("incremental:copper_dust", "minecraft:copper_ingot", 1),
-    r("incremental:tin_dust", "incremental:tin_ingot", 1),
-    r("incremental:gold_dust", "minecraft:gold_ingot", 1),
-    r("incremental:silver_dust", "incremental:silver_ingot", 1),
-    r("incremental:lead_dust", "incremental:lead_ingot", 1),
-];
-
-const CRUSH: &[Recipe] = &[
-    mill("minecraft:iron_ore", "incremental:iron_dust", 2, 0, Some(("incremental:tin_dust", 5)), 3600),
-    mill("minecraft:copper_ore", "incremental:copper_dust", 2, 0, Some(("incremental:gold_dust", 12)), 3600),
-    mill("incremental:tin_ore", "incremental:tin_dust", 2, 0, Some(("incremental:iron_dust", 10)), 3600),
-    mill("minecraft:gold_ore", "incremental:gold_dust", 2, 0, Some(("incremental:copper_dust", 20)), 3600),
-    mill("incremental:silver_ore", "incremental:silver_dust", 2, 0, Some(("incremental:lead_dust", 10)), 3600),
-    mill("minecraft:redstone_ore", "minecraft:redstone", 8, 20, Some(("incremental:silicon", 80)), 3600),
-    Recipe {
-        input: "minecraft:glowstone",
-        output: "minecraft:glowstone_dust",
-        count: 3,
-        bonus: 80,
-        extra: None,
-        energy: 2400,
-        grind: false,
-    },
-    mill("minecraft:cobblestone", "minecraft:gravel", 1, 0, Some(("minecraft:sand", 10)), 2400),
-    mill("minecraft:gravel", "minecraft:sand", 1, 0, Some(("minecraft:flint", 30)), 2400),
-];
-
-/// A grinding ball: what it does to the output, to the chances and to the cost, in percent, and
-/// how much work one ball lasts.
-const BALL_GRIND: u32 = 140;
-const BALL_CHANCE: u32 = 240;
-const BALL_COST: i64 = 70;
-const BALL_LIFE: i32 = 75_000;
 
 /// What a mana pool turns a dropped item into.
 const INFUSE: &[(&str, &str)] = &[
@@ -153,27 +84,9 @@ const INFUSE: &[(&str, &str)] = &[
     ("minecraft:iron_block", "incremental:infused_block"),
 ];
 
-fn recipes(block: &str) -> &'static [Recipe] {
-    match block {
-        FURNACE | SMELTER => SMELT,
-        CRUSHER => CRUSH,
-        _ => &[],
-    }
-}
-
-fn recipe(block: &str, input: &str) -> Option<&'static Recipe> {
-    recipes(block).iter().find(|r| r.input == input)
-}
-
-/// The rule a machine works `input` by, if it takes it: with the ore augment a furnace takes ores
-/// only.
-fn accepts(block: &str, nbt: &Compound, input: &str) -> Option<&'static Recipe> {
-    let ores_only = block == FURNACE && get_i(nbt, "Aug") != 0;
-    recipe(block, input).filter(|_| !ores_only || input.ends_with("_ore"))
-}
-
-fn is_machine(block: &str) -> bool {
-    matches!(block, FURNACE | CRUSHER | SMELTER)
+/// Everything a mana pool takes, and what it turns it into.
+pub fn infusing() -> impl Iterator<Item = (&'static str, &'static str)> {
+    INFUSE.iter().copied()
 }
 
 fn is_duct(block: &str) -> bool {
@@ -184,7 +97,7 @@ fn is_duct(block: &str) -> bool {
 // Block entity access
 // ---------------------------------------------------------------------------
 
-fn data(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<Compound> {
+pub fn data(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<Compound> {
     host.block_entity(level, pos)?.data(host)
 }
 
@@ -198,22 +111,11 @@ fn now(host: &dyn Host, level: LevelRef) -> i64 {
 }
 
 /// A different phase for every position, so blocks on a timer don't all act on one tick.
-fn phase(pos: [i32; 3]) -> i64 {
+pub fn phase(pos: [i32; 3]) -> i64 {
     i64::from(pos[0] * 7 + pos[1] * 13 + pos[2] * 29).rem_euclid(1 << 20)
 }
 
-/// A number from 0 to 99 that differs by tick, place and `salt`.
-fn roll(time: i64, pos: [i32; 3], salt: u64) -> u32 {
-    let mut x = (time as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (phase(pos) as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
-        ^ salt.wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^= x >> 31;
-    x = x.wrapping_mul(0xD6E8_FEB8_6659_FD93);
-    x ^= x >> 29;
-    (x % 100) as u32
-}
-
-fn due(time: i64, pos: [i32; 3], every: i64) -> bool {
+pub fn due(time: i64, pos: [i32; 3], every: i64) -> bool {
     (time + phase(pos)).rem_euclid(every) == 0
 }
 
@@ -221,62 +123,154 @@ fn due(time: i64, pos: [i32; 3], every: i64) -> bool {
 // Handing items to a block
 // ---------------------------------------------------------------------------
 
-/// Offer `count` of `item` to the block at `pos`; answers how many it took.
-pub fn offer(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], item: &str, count: u32) -> u32 {
+/// Offer `count` of `item` from the block at `from` to the one at `pos`; answers how many it took.
+pub fn offer(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    from: [i32; 3],
+    pos: [i32; 3],
+    item: &str,
+    count: u32,
+) -> u32 {
     let block = block_id(host, level, pos);
     match block.as_str() {
-        LINK => link_accept(host, level, pos, item, count),
+        LINK => link::accept(host, level, pos, item, count),
+        DUCT | CONDUIT => send(host, level, from, pos, item, count),
         CRATE => crate_drop(host, level, pos, item, count),
-        _ if is_machine(&block) => {
-            let Some(nbt) = data(host, level, pos) else {
-                return 0;
-            };
-            if accepts(&block, &nbt, item).is_none() {
-                return 0;
-            }
-            let held = get_s(&nbt, "In");
-            let have = get_i(&nbt, "InN").max(0) as u32;
-            if have > 0 && held != item {
-                return 0;
-            }
-            let room = 64u32.saturating_sub(have).min(count);
-            if room == 0 {
-                return 0;
-            }
-            let mut change = Compound::new();
-            set_s(&mut change, "In", item);
-            set_i(&mut change, "InN", (have + room) as i32);
-            if merge(host, level, pos, change) {
-                room
-            } else {
-                0
-            }
-        }
-        _ => 0,
+        FURNACE | CRUSHER | SMELTER => works::accept(host, level, pos, &block, item, count),
+        _ => fill(host, level, pos, item, count),
     }
 }
 
-/// The link turns what it is given into its owner's EMC. Nothing is learned this way.
-fn link_accept(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], item: &str, count: u32) -> u32 {
-    let value = emc::value(item);
-    if value == 0 {
-        return 0;
+/// Whether a duct can hand items to `block` at `pos`.
+fn takes_items(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], block: &str) -> bool {
+    match block {
+        LINK | CRATE | FURNACE | CRUSHER | SMELTER => true,
+        DRAWER => false,
+        _ => level.capability(host, &ITEMS, pos, Some(Direction::Up)).is_some(),
     }
-    let Some(nbt) = data(host, level, pos) else {
+}
+
+/// Put items into a block that is not the mod's, from above.
+fn fill(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], item: &str, count: u32) -> u32 {
+    let Some(to) = level.capability(host, &ITEMS, pos, Some(Direction::Up)) else {
         return 0;
     };
-    let Ok(owner) = get_s(&nbt, "Owner").parse::<u128>() else {
+    let Some(resource) = stack_of(host, item, 1).map(|stack| ItemResource::of(&stack)) else {
         return 0;
     };
-    let amount = value * u128::from(count);
-    if !state::add_emc(host, owner, amount) {
-        // The owner is away: keep it in the link until they are back.
-        let stored = get_s(&nbt, "Stored").parse::<u128>().unwrap_or(0);
-        let mut change = Compound::new();
-        set_s(&mut change, "Stored", &stored.saturating_add(amount).to_string());
-        merge(host, level, pos, change);
+    host.transaction(|host, tx| Ok::<u32, ()>(to.insert_any(host, tx, &resource, count)))
+        .unwrap_or(0)
+}
+
+/// A drawer as a hopper or a cable reaches it: it never runs out and takes nothing in.
+struct Endless {
+    level: LevelRef,
+    pos: [i32; 3],
+}
+
+const ENDLESS: u32 = i32::MAX as u32;
+
+impl ResourceHandler<ItemResource> for Endless {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        1
     }
-    count
+
+    fn resource(&self, host: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+        let item = get_s(&data(host, self.level, self.pos)?, "Item");
+        stack_of(host, &item, 1).map(|stack| ItemResource::of(&stack))
+    }
+
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        if self.resource(host, index).is_some() { ENDLESS } else { 0 }
+    }
+
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
+        ENDLESS
+    }
+
+    fn is_valid(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> bool {
+        false
+    }
+
+    fn insert(&self, _: &mut dyn ServerHost, _: &Transaction, _: usize, _: &ItemResource, _: u32) -> u32 {
+        0
+    }
+
+    fn extract(&self, host: &mut dyn ServerHost, _: &Transaction, index: usize, what: &ItemResource, amount: u32) -> u32 {
+        if self.resource(host, index).as_ref() == Some(what) { amount } else { 0 }
+    }
+}
+
+/// A link, a crate or a duct as a hopper or a cable reaches it: what it takes is gone at once.
+struct Inlet {
+    level: LevelRef,
+    /// Where the hopper is.
+    from: [i32; 3],
+    pos: [i32; 3],
+    block: &'static str,
+}
+
+impl Inlet {
+    /// The id of `what`, if it is taken here. A link asks only for a value. The others hand on plain
+    /// items: a name or an enchantment would be lost on the way.
+    fn takes(&self, host: &dyn ServerHost, what: &ItemResource) -> Option<String> {
+        let item = stack_id(host, what.as_stack());
+        let good = if self.block == LINK {
+            emc::value(&item) > 0
+        } else {
+            stack_of(host, &item, 1).is_some_and(|plain| ItemResource::of(&plain) == *what)
+        };
+        good.then_some(item)
+    }
+}
+
+impl ResourceHandler<ItemResource> for Inlet {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        1
+    }
+
+    fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+        None
+    }
+
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        0
+    }
+
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
+        ENDLESS
+    }
+
+    fn is_valid(&self, host: &mut dyn ServerHost, _: usize, what: &ItemResource) -> bool {
+        self.takes(host, what).is_some()
+    }
+
+    fn insert(&self, host: &mut dyn ServerHost, _: &Transaction, _: usize, what: &ItemResource, amount: u32) -> u32 {
+        self.takes(host, what).map_or(0, |item| offer(host, self.level, self.from, self.pos, &item, amount))
+    }
+
+    fn extract(&self, _: &mut dyn ServerHost, _: &Transaction, _: usize, _: &ItemResource, _: u32) -> u32 {
+        0
+    }
+}
+
+/// Open the drawers, links, crates and ducts to hoppers and cables.
+pub fn register(r: &mut dyn Registrar) {
+    let drawer = r.block_entity_type_key(DRAWER);
+    r.block_entity_capability(&ITEMS, &drawer, |_, _, _, offer| {
+        offer.offer(|_, at| Box::new(Endless { level: at.level, pos: at.pos }));
+    });
+    for block in [LINK, CRATE, DUCT, CONDUIT] {
+        let key = r.block_key(block);
+        // Ahead of the slots a link has, which are for its owner's hands.
+        r.block_capability_before_game(&ITEMS, &key, move |_, _, _, _, _, offer| {
+            offer.offer(move |_, at| {
+                let from = at.side.map_or(at.pos, |side| offset(at.pos, side.normal()));
+                Box::new(Inlet { level: at.level, from, pos: at.pos, block })
+            });
+        });
+    }
 }
 
 /// An open crate drops what it is given into the space below it.
@@ -316,8 +310,10 @@ pub fn tick(host: &mut dyn ServerHost, block: &str, pos: [i32; 3], nbt: &mut Com
             duct_tick(host, level, block, pos, nbt, time);
             false
         }
-        FURNACE | CRUSHER | SMELTER => machine_tick(host, level, block, pos, nbt, time),
-        LINK => link_tick(host, pos, nbt, time),
+        CELL => {
+            power::cell_tick(host, level, pos, time);
+            false
+        }
         POOL => {
             if due(time, pos, 5) {
                 pool_tick(host, level, pos);
@@ -333,50 +329,28 @@ pub fn tick(host: &mut dyn ServerHost, block: &str, pos: [i32; 3], nbt: &mut Com
         PEDESTAL => {
             if get_i(nbt, "Watch") != 0 && due(time, pos, 20) {
                 if let Ok(mut map) = PEDESTALS.lock() {
-                    map.get_or_insert_with(HashMap::new).insert(pos, time + 40);
+                    map.get_or_insert_with(HashMap::new).insert((level, pos), time + 40);
                 }
             }
             false
         }
         EMC_COLLECTOR | FLOWER => {
-            if due(time, pos, 20) {
-                if let Ok(owner) = get_s(nbt, "Owner").parse::<u128>() {
-                    let amount = if block == FLOWER {
-                        FLOWER_RATE
-                    } else {
-                        COLLECTOR_RATE * (1 + boost(pos, time)) as u128
-                    };
-                    state::add_emc(host, owner, amount);
-                }
+            if link::owner(nbt).is_none() || !due(time, pos, 20) {
+                return false;
             }
-            false
+            let rate = if block == FLOWER { FLOWER_RATE } else { COLLECTOR_RATE };
+            link::keep(nbt, rate * (1 + boost(level, pos, time)) as u128);
+            link::pay(host, nbt);
+            true
         }
         _ => false,
     }
 }
 
-fn link_tick(host: &mut dyn ServerHost, pos: [i32; 3], nbt: &mut Compound, time: i64) -> bool {
-    if !due(time, pos, 40) {
-        return false;
-    }
-    let stored = get_s(nbt, "Stored").parse::<u128>().unwrap_or(0);
-    if stored == 0 {
-        return false;
-    }
-    let Ok(owner) = get_s(nbt, "Owner").parse::<u128>() else {
-        return false;
-    };
-    if state::add_emc(host, owner, stored) {
-        set_s(nbt, "Stored", "0");
-        return true;
-    }
-    false
-}
-
-/// How many items a duct moves at once and how often, by what drives it.
+/// How many items a duct moves at once and how often, by what drives it. A watch does not hurry it.
 fn duct_rate(block: &str, nbt: &Compound) -> Option<(u32, i64)> {
     if block == CONDUIT {
-        return (get_i(nbt, "On") != 0).then_some((4, 20));
+        return (get_i(nbt, "On") != 0).then_some((4, 11));
     }
     match get_i(nbt, "Servo") {
         1 => Some((8, 60)),
@@ -393,39 +367,51 @@ fn duct_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i32;
         return;
     }
     // The drawer this duct draws from.
-    let Some(item) = SIDES.iter().find_map(|d| {
+    let Some((drawer, item)) = SIDES.iter().find_map(|d| {
         let at = offset(pos, *d);
         if block_id(host, level, at) != DRAWER {
             return None;
         }
         let item = get_s(&data(host, level, at)?, "Item");
-        (!item.is_empty()).then_some(item)
+        (!item.is_empty()).then_some((at, item))
     }) else {
         return;
     };
-    // Every block the duct network touches that is not a duct or a drawer.
+    send(host, level, drawer, pos, &item, amount);
+}
+
+/// Hand items from the block at `from` to whatever takes them along the duct line `pos` belongs to,
+/// but never back; answers how many went.
+fn send(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    from: [i32; 3],
+    pos: [i32; 3],
+    item: &str,
+    count: u32,
+) -> u32 {
     let mut seen = vec![pos];
     let mut sinks: Vec<[i32; 3]> = Vec::new();
     let mut next = 0;
-    while next < seen.len() && seen.len() < 32 {
+    while next < seen.len() {
         let at = seen[next];
         next += 1;
         for d in SIDES {
             let to = offset(at, d);
             let there = block_id(host, level, to);
             if is_duct(&there) {
-                if !seen.contains(&to) {
+                if !seen.contains(&to) && seen.len() < LONGEST {
                     seen.push(to);
                 }
-            } else if there != DRAWER && there.starts_with("incremental:") && !sinks.contains(&to) {
+            } else if to != from && !sinks.contains(&to) && takes_items(host, level, to, &there) {
                 sinks.push(to);
             }
         }
     }
-    let mut left = amount.saturating_mul((1 + boost(pos, time)) as u32).min(640);
+    let mut left = count;
     for sink in sinks {
         while left > 0 {
-            let took = offer(host, level, sink, &item, left.min(64));
+            let took = offer(host, level, pos, sink, item, left);
             if took == 0 {
                 break;
             }
@@ -435,135 +421,13 @@ fn duct_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i32;
             break;
         }
     }
+    count - left
 }
 
-/// What a machine spends each tick. A furnace spends more with each tier; a crusher or smelter
-/// needs a capacitor to run at all, and the dense one makes it five times as fast.
-fn machine_power(block: &str, nbt: &Compound) -> i64 {
-    match block {
-        FURNACE => [20, 30, 50, 80, 120][get_i(nbt, "Lvl").clamp(0, 4) as usize],
-        _ => match get_i(nbt, "Cap") {
-            1 => 30,
-            2 => 150,
-            _ => 0,
-        },
-    }
-}
-
-/// What one item costs in this machine. A furnace's tiers cost a little more each, and its ore
-/// augment half as much again; a grinding ball makes crushing cheaper.
-fn machine_cost(block: &str, nbt: &Compound, rule: &Recipe, ball: bool) -> i64 {
-    match block {
-        FURNACE => {
-            let tier = [100, 105, 110, 115, 120][get_i(nbt, "Lvl").clamp(0, 4) as usize];
-            let ore = if get_i(nbt, "Aug") != 0 { 50 } else { 0 };
-            rule.energy * (tier + ore) / 100
-        }
-        CRUSHER if ball => rule.energy * BALL_COST / 100,
-        _ => rule.energy,
-    }
-}
-
-fn machine_tick(host: &mut dyn ServerHost, level: LevelRef, block: &str, pos: [i32; 3], nbt: &mut Compound, time: i64) -> bool {
-    let mut changed = false;
-    let input = get_s(nbt, "In");
-    let mut have = get_i(nbt, "InN").max(0) as u32;
-    let power = machine_power(block, nbt);
-    let augmented = block == FURNACE && get_i(nbt, "Aug") != 0;
-    let rule = accepts(block, nbt, &input);
-    if have > 0 && power > 0 {
-        if let Some(rule) = rule {
-            let mut balls = get_i(nbt, "Balls").max(0);
-            let mut ball_left = get_i(nbt, "BallLeft").max(0);
-            let mut progress = i64::from(get_i(nbt, "Prog")) + power * (1 + boost(pos, time));
-            let mut out = get_s(nbt, "Out");
-            let mut out_n = get_i(nbt, "OutN").max(0) as u32;
-            let mut extra_id = get_s(nbt, "Out2");
-            let mut extra_n = get_i(nbt, "Out2N").max(0) as u32;
-            let mut salt = 0u64;
-            loop {
-                if block == CRUSHER && ball_left <= 0 && balls > 0 {
-                    balls -= 1;
-                    ball_left = BALL_LIFE;
-                }
-                let ball = block == CRUSHER && ball_left > 0;
-                let cost = machine_cost(block, nbt, rule, ball);
-                if progress < cost || have == 0 {
-                    break;
-                }
-                salt += 3;
-                // How many come out: the augment adds half again (at least one), a ball
-                // multiplies, and what is left over is a chance of one more.
-                let mut made = rule.count;
-                let mut chance = rule.bonus;
-                if augmented {
-                    made += (made / 2).max(1);
-                }
-                if ball {
-                    if rule.grind {
-                        let scaled = made * BALL_GRIND;
-                        made = scaled / 100;
-                        if roll(time, pos, salt) < scaled % 100 {
-                            made += 1;
-                        }
-                    }
-                    chance = (chance * BALL_CHANCE / 100).min(100);
-                }
-                if roll(time, pos, salt + 1) < chance {
-                    made += 1;
-                }
-                if out_n > 0 && (out != rule.output || out_n + made > 64) {
-                    progress = cost;
-                    break;
-                }
-                out = rule.output.to_owned();
-                out_n += made;
-                have -= 1;
-                progress -= cost;
-                if ball {
-                    ball_left -= cost.min(i64::from(ball_left)) as i32;
-                }
-                if let Some((extra, chance)) = rule.extra {
-                    let chance = if ball { (chance * BALL_CHANCE / 100).min(100) } else { chance };
-                    if roll(time, pos, salt + 2) < chance && (extra_n == 0 || (extra_id == extra && extra_n < 64)) {
-                        extra_id = extra.to_owned();
-                        extra_n += 1;
-                    }
-                }
-            }
-            if have == 0 {
-                progress = 0;
-            }
-            set_i(nbt, "Prog", progress.min(i64::from(i32::MAX)) as i32);
-            set_i(nbt, "InN", have as i32);
-            set_s(nbt, "Out", &out);
-            set_i(nbt, "OutN", out_n as i32);
-            set_s(nbt, "Out2", &extra_id);
-            set_i(nbt, "Out2N", extra_n as i32);
-            if block == CRUSHER {
-                set_i(nbt, "Balls", balls);
-                set_i(nbt, "BallLeft", ball_left);
-            }
-            changed = true;
-        }
-    }
-    // Hand the output to the block below.
-    if get_i_or(nbt, "Auto", 1) != 0 {
-        let below = offset(pos, [0, -1, 0]);
-        for (id_key, n_key) in [("Out", "OutN"), ("Out2", "Out2N")] {
-            let n = get_i(nbt, n_key).max(0) as u32;
-            if n == 0 {
-                continue;
-            }
-            let item = get_s(nbt, id_key);
-            let took = offer(host, level, below, &item, n);
-            if took > 0 {
-                set_i(nbt, n_key, (n - took) as i32);
-                changed = true;
-            }
-        }
-    }
-    changed
+/// Whether what is at `at` lies in a mana pool or is falling into one.
+fn over_pool(host: &dyn ServerHost, level: LevelRef, at: [f64; 3]) -> bool {
+    let [x, y, z] = at.map(|v| v.floor() as i32);
+    (0..=POOL_DROP).any(|down| block_id(host, level, [x, y - down, z]) == POOL)
 }
 
 fn pool_tick(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
@@ -597,7 +461,7 @@ fn collector_tick(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
     else {
         return;
     };
-    let reach = 3;
+    let reach = 5;
     let min = [f64::from(pos[0] - reach), f64::from(pos[1] - reach), f64::from(pos[2] - reach)];
     let max = [f64::from(pos[0] + reach + 1), f64::from(pos[1] + reach + 1), f64::from(pos[2] + reach + 1)];
     let Some(entities) = level.entities_in(host, min, max) else {
@@ -611,11 +475,13 @@ fn collector_tick(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
             continue;
         };
         let what = stack_id(host, &stack);
-        // What a pool can still change is left for the pool.
-        if INFUSE.iter().any(|(input, _)| *input == what) {
+        // What a pool is about to change is left for the pool.
+        if INFUSE.iter().any(|(input, _)| *input == what)
+            && item.entity().position(host).is_some_and(|at| over_pool(host, level, at))
+        {
             continue;
         }
-        if link_accept(host, level, link, &what, stack.count()) > 0 {
+        if link::accept(host, level, link, &what, stack.count()) > 0 {
             let _ = item.entity().remove(host, RemovalReason::Discarded);
         }
     }
@@ -625,7 +491,7 @@ fn collector_tick(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
 // Right clicks
 // ---------------------------------------------------------------------------
 
-fn take_from_hand(host: &mut dyn ServerHost, player: u128, count: u32) -> bool {
+pub fn take_from_hand(host: &mut dyn ServerHost, player: u128, count: u32) -> bool {
     let place = ItemPlace::PlayerHand { player, hand: Hand::Main };
     let Some(resource) = place.resource(host) else {
         return false;
@@ -644,99 +510,66 @@ fn give(host: &mut dyn ServerHost, who: PlayerRef, item: &str, count: u32) -> bo
     stack_of(host, item, count).is_some_and(|stack| who.give_stack(host, stack).is_ok())
 }
 
-/// Drop the servo of the duct at `pos`, which a player is breaking.
-pub fn drop_servo(host: &mut dyn ServerHost, pos: [i32; 3]) {
-    let Some(level) = host.level("minecraft:overworld") else {
-        return;
-    };
-    let item = match data(host, level, pos).map(|nbt| get_i(&nbt, "Servo")) {
-        Some(1) => "incremental:servo",
-        Some(2) => "incremental:fast_servo",
-        _ => return,
-    };
-    if let Some(stack) = stack_of(host, item, 1) {
-        let _ = level.pop_resource(host, pos, stack);
+/// What a click can fit to a duct or a pedestal: the block, the number that says so, its value and
+/// the item.
+pub const FITTED: [(&str, &str, i32, &str); 3] = [
+    (DUCT, "Servo", 1, "incremental:servo"),
+    (DUCT, "Servo", 2, "incremental:fast_servo"),
+    (PEDESTAL, "Watch", 1, "incremental:time_watch"),
+];
+
+/// Whether a right click on `block` is for the block, and not for what is in hand.
+pub fn takes_click(block: &str, held: &str, held_is_block: bool, sneaking: bool) -> bool {
+    if !answers(block) || goes_on(held, block) {
+        return false;
     }
+    let machine = works::MACHINES.contains(&block);
+    let part = FITTED.iter().any(|(of, _, _, item)| *of == block && *item == held);
+    if held.is_empty() || part || machine && works::is_part(block, held) {
+        return true;
+    }
+    // Sneaking puts what is in hand against the block, as with any block. So does a plain click on
+    // a block that only says what it is.
+    let has_use = machine || matches!(block, TABLE | LINK | DRAWER | CONDUIT | PEDESTAL);
+    !sneaking && (has_use || !held_is_block)
 }
 
-fn machine_status(block: &str, nbt: &Compound) -> String {
-    let mut line = String::new();
-    let input = get_i(nbt, "InN");
-    let output = get_i(nbt, "OutN");
-    if input > 0 {
-        line.push_str(&format!("In: {input} {}  ", short(&get_s(nbt, "In"))));
-    }
-    if output > 0 {
-        line.push_str(&format!("Out: {output} {}  ", short(&get_s(nbt, "Out"))));
-    }
-    if get_i(nbt, "Out2N") > 0 {
-        line.push_str(&format!("+ {} {}  ", get_i(nbt, "Out2N"), short(&get_s(nbt, "Out2"))));
-    }
-    if block == FURNACE {
-        line.push_str(&format!("Tier {}", get_i(nbt, "Lvl")));
-        if get_i(nbt, "Aug") != 0 {
-            line.push_str(", ores only, doubled");
-        }
-    } else {
-        line.push_str(match get_i(nbt, "Cap") {
-            1 => "Capacitor",
-            2 => "Dense capacitor",
-            _ => "Needs a capacitor",
-        });
-        if block == CRUSHER {
-            let balls = get_i(nbt, "Balls") + i32::from(get_i(nbt, "BallLeft") > 0);
-            if balls > 0 {
-                line.push_str(&format!(", {balls} grinding balls"));
-            }
-        }
-    }
-    line.push_str(if get_i_or(nbt, "Auto", 1) != 0 { "  Auto-output on" } else { "  Auto-output off" });
-    line
-}
-
-fn short(item: &str) -> &str {
-    item.rsplit(':').next().unwrap_or(item)
-}
-
-/// A right click on one of the mod's blocks. Answers whether the click was used.
-pub fn interact(
-    host: &mut dyn ServerHost,
-    level: LevelRef,
-    pos: [i32; 3],
-    player: u128,
-    held: Option<(String, u32)>,
-) -> bool {
-    let block = block_id(host, level, pos);
+/// A right click on one of the mod's blocks that `takes_click`, with `held_n` of `held_id` in hand.
+/// Answers whether the click was used.
+pub fn interact(host: &mut dyn ServerHost, pos: [i32; 3], player: u128, held_id: &str, held_n: u32) -> bool {
     let Some(who) = host.player(player) else {
         return false;
     };
+    let Some(level) = who.level(host) else {
+        return false;
+    };
+    let block = block_id(host, level, pos);
     let sneaking = who.is_secondary_use_active(host).unwrap_or(false);
-    let held_id = held.as_ref().map(|(item, _)| item.as_str()).unwrap_or("");
-    let held_n = held.as_ref().map(|(_, n)| *n).unwrap_or(0);
     match block.as_str() {
         TABLE => {
             table::open(host, player);
             true
         }
         LINK => {
-            let nbt = data(host, level, pos).unwrap_or_default();
-            if held_n > 0 && emc::value(held_id) > 0 {
-                if take_from_hand(host, player, held_n) {
-                    link_accept(host, level, pos, held_id, held_n);
-                }
-                return true;
-            }
-            let owner = get_s(&nbt, "Owner").parse::<u128>().ok();
-            let line = match owner.and_then(|o| state::profile(host, o).map(|p| p.emc)) {
-                Some(amount) => format!("EMC link: {} EMC", fmt(amount)),
-                None => "EMC link: its owner is away".to_owned(),
-            };
-            bar(host, who, line);
+            link::click(host, level, pos, who);
             true
         }
         DRAWER => {
             let item = get_s(&data(host, level, pos).unwrap_or_default(), "Item");
-            if !item.is_empty() {
+            let mode = who.game_mode(host);
+            if item.is_empty() {
+                if held_n > 0 && matches!(mode, Some(GameMode::Creative)) {
+                    let mut change = Compound::new();
+                    set_s(&mut change, "Item", held_id);
+                    merge(host, level, pos, change);
+                    bar(host, who, "Endless drawer: it gives this item now");
+                } else {
+                    bar(host, who, "Endless drawer: there is nothing in this one");
+                }
+            } else if matches!(mode, Some(GameMode::Adventure)) {
+                // A player who may not build gets nothing out by hand: that is the ducts' work.
+                bar(host, who, "Endless drawer: hoppers and ducts take from it, hands do not");
+            } else {
                 let count = if sneaking { 1 } else { max_stack(host, &item) };
                 give(host, who, &item, count);
             }
@@ -783,8 +616,13 @@ pub fn interact(
             bar(host, who, if on { "Conduit: extracting off" } else { "Conduit: extracting on" });
             true
         }
-        FURNACE | CRUSHER | SMELTER => {
-            machine_click(host, level, &block, pos, player, who, held_id, held_n, sneaking);
+        FURNACE | CRUSHER | SMELTER => works::click(host, level, pos, &block, player, held_id, held_n),
+        CELL => {
+            bar(host, who, format!("Endless cell: up to {} RF a tick to what its ducts touch", fmt(u128::from(power::CELL_RATE))));
+            true
+        }
+        ENERGY_DUCT => {
+            bar(host, who, "Energy duct: carries a cell's power to every machine it touches");
             true
         }
         PEDESTAL => {
@@ -824,126 +662,78 @@ pub fn interact(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn machine_click(
-    host: &mut dyn ServerHost,
-    level: LevelRef,
-    block: &str,
-    pos: [i32; 3],
-    player: u128,
-    who: PlayerRef,
-    held_id: &str,
-    held_n: u32,
-    sneaking: bool,
-) {
-    let nbt = data(host, level, pos).unwrap_or_default();
-    let mut change = Compound::new();
-    // Upgrades.
-    let upgrade: Option<(&str, i32)> = match (block, held_id) {
-        (FURNACE, "incremental:kit_advanced") if get_i(&nbt, "Lvl") < 3 => Some(("Lvl", 3)),
-        (FURNACE, "incremental:kit_elite") if get_i(&nbt, "Lvl") == 3 => Some(("Lvl", 4)),
-        (FURNACE, "incremental:kit_elite_conversion") if get_i(&nbt, "Lvl") < 4 => Some(("Lvl", 4)),
-        (FURNACE, "incremental:ore_augment") if get_i(&nbt, "Aug") == 0 => Some(("Aug", 1)),
-        (CRUSHER | SMELTER, "incremental:capacitor") if get_i(&nbt, "Cap") < 1 => Some(("Cap", 1)),
-        (CRUSHER | SMELTER, "incremental:dense_capacitor") if get_i(&nbt, "Cap") < 2 => Some(("Cap", 2)),
-        _ => None,
-    };
-    if let Some((key, value)) = upgrade {
-        if take_from_hand(host, player, 1) {
-            if key == "Cap" && get_i(&nbt, "Cap") == 1 {
-                give(host, who, "incremental:capacitor", 1);
-            }
-            set_i(&mut change, key, value);
-            merge(host, level, pos, change);
-            bar(host, who, "Upgrade fitted");
-        }
-        return;
-    }
-    if block == CRUSHER && held_id == "incremental:grinding_ball" {
-        let have = get_i(&nbt, "Balls").max(0) as u32;
-        let room = 64u32.saturating_sub(have).min(held_n);
-        if room > 0 && take_from_hand(host, player, room) {
-            set_i(&mut change, "Balls", (have + room) as i32);
-            merge(host, level, pos, change);
-            bar(host, who, "Grinding balls loaded: more output, less work each");
-        }
-        return;
-    }
-    if held_n > 0 {
-        // Put the held stack in.
-        if accepts(block, &nbt, held_id).is_none() {
-            bar(host, who, "This machine has no use for that");
-            return;
-        }
-        let have = get_i(&nbt, "InN").max(0) as u32;
-        if have > 0 && get_s(&nbt, "In") != held_id {
-            bar(host, who, "It is busy with something else; take that out first");
-            return;
-        }
-        let room = 64u32.saturating_sub(have).min(held_n);
-        if room > 0 && take_from_hand(host, player, room) {
-            set_s(&mut change, "In", held_id);
-            set_i(&mut change, "InN", (have + room) as i32);
-            merge(host, level, pos, change);
-        }
-        return;
-    }
-    if sneaking {
-        let auto = get_i_or(&nbt, "Auto", 1) != 0;
-        set_i(&mut change, "Auto", i32::from(!auto));
-        merge(host, level, pos, change);
-        bar(host, who, if auto { "Auto-output off: take the output by hand" } else { "Auto-output on" });
-        return;
-    }
-    // An empty hand takes the output, then the by-product, then the input back.
-    for (id_key, n_key) in [("Out", "OutN"), ("Out2", "Out2N"), ("In", "InN")] {
-        let n = get_i(&nbt, n_key).max(0) as u32;
-        if n == 0 {
-            continue;
-        }
-        let item = get_s(&nbt, id_key);
-        set_i(&mut change, n_key, 0);
-        if merge(host, level, pos, change) {
-            give(host, who, &item, n);
-        }
-        return;
-    }
-    bar(host, who, machine_status(block, &nbt));
-}
-
 /// Whether a click with `item` on `block` is meant to place it there: collectors go on a link and
 /// ducts on a drawer, so the block must not take the click for itself.
-pub fn goes_on(item: &str, block: &str) -> bool {
+fn goes_on(item: &str, block: &str) -> bool {
     matches!((item, block), (COLLECTOR | EMC_COLLECTOR, LINK) | (DUCT, DRAWER))
 }
 
+/// What a block keeps when it is broken and placed again: a drawer its item, a furnace its tier.
+pub fn keep_data(level: &dyn LevelHost, block: &str, nbt: &Compound, stack: &mut ItemStack) {
+    let mut kept = Compound::new();
+    set_s(&mut kept, "id", block);
+    // The line under its name: some words, and the item's own name after them.
+    let mut line = Compound::new();
+    let item = get_s(nbt, "Item");
+    let tier = get_i(nbt, "Lvl");
+    if block == DRAWER && !item.is_empty() {
+        set_s(&mut kept, "Item", &item);
+        let kind = if level.block_state_id(&item).is_some() { "block" } else { "item" };
+        let mut name = Compound::new();
+        set_s(&mut name, "translate", &format!("{kind}.{}", item.replace(':', ".")));
+        set_s(&mut line, "text", "Gives ");
+        line.insert("extra".into(), Tag::List(vec![Tag::Compound(name)]));
+    } else if block == FURNACE && tier > 0 {
+        set_i(&mut kept, "Lvl", tier);
+        set_s(&mut line, "text", &format!("Tier {tier}"));
+    } else {
+        return;
+    }
+    let mut patch = Compound::new();
+    patch.insert("minecraft:block_entity_data".into(), Tag::Compound(kept));
+    patch.insert("minecraft:lore".into(), Tag::List(vec![Tag::Compound(line)]));
+    let _ = stack.apply_components(&patch);
+}
+
+/// Let what broke off be put back by a player who may not build: a duct on a drawer, a collector
+/// on a link. The loot tables cannot say so, as they don't know the component.
+pub fn placeable_drops(host: &dyn Host, drops: &mut [ItemStack]) {
+    for stack in drops {
+        let item = stack_id(host, stack);
+        let block = match item.as_str() {
+            DUCT => DRAWER,
+            COLLECTOR => LINK,
+            _ => continue,
+        };
+        let text = format!(
+            "{{id:\"{item}\",count:{},components:{{\"minecraft:can_place_on\":[{{blocks:\"{block}\"}}]}}}}",
+            stack.count()
+        );
+        if let Some(made) = host.item_from_snbt(&text) {
+            *stack = made;
+        }
+    }
+}
+
 /// Whether `block` is one whose right click the mod answers.
-pub fn answers(block: &str) -> bool {
+fn answers(block: &str) -> bool {
     block.starts_with("incremental:")
         && matches!(
             block,
             TABLE | LINK | DRAWER | DUCT | CONDUIT | FURNACE | CRUSHER | SMELTER | PEDESTAL | POOL
-                | COLLECTOR | EMC_COLLECTOR | FLOWER
+                | COLLECTOR | EMC_COLLECTOR | FLOWER | CELL | ENERGY_DUCT
         )
 }
 
-/// The blocks that hold a block entity, and whether each ticks.
+/// The blocks that hold a block entity, and whether each ticks. The machines tick by `works.rs`.
 pub const ENTITIES: &[(&str, &str, bool)] = &[
-    ("emc_link", LINK, true),
     ("source_drawer", DRAWER, false),
     ("item_duct", DUCT, true),
     ("conduit", CONDUIT, true),
-    ("furnace", FURNACE, true),
-    ("crusher", CRUSHER, true),
-    ("alloy_smelter", SMELTER, true),
     ("mana_pool", POOL, true),
     ("item_collector", COLLECTOR, true),
     ("pedestal", PEDESTAL, true),
     ("emc_collector", EMC_COLLECTOR, true),
     ("emc_flower", FLOWER, true),
+    ("energy_cell", CELL, true),
 ];
-
-/// The id helper is used by callers that build ids from short names.
-pub fn full(name: &str) -> String {
-    id(name)
-}

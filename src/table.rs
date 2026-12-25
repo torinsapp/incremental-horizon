@@ -7,10 +7,13 @@ use std::sync::Mutex;
 
 use mod_api::{HostTransaction, ItemPlace, ItemStack, MenuReplace, ServerHost, Text};
 
-use crate::util::{bar, fmt, max_stack, stack_id, stack_of};
+use crate::state::Profile;
+use crate::util::{bar, fmt, item_key, max_stack, stack_id, stack_of};
 use crate::{emc, guide, state};
 
 pub const PAGE: usize = 45;
+/// Learning it teaches everything that has a value.
+const TOME: &str = "incremental:tome";
 
 /// The menu a player has open, by player UUID.
 #[derive(Clone, Copy)]
@@ -41,16 +44,32 @@ pub fn get_open(player: u128) -> Option<Open> {
 
 /// A named stack used as a button or a label.
 pub fn button(host: &dyn ServerHost, item: &str, name: &str, lore: &[String]) -> Option<ItemStack> {
-    let mut stack = stack_of(host, item, 1)?;
     let lore: Vec<Text> = lore.iter().map(|l| Text::literal(l.clone())).collect();
-    let _ = stack.set_display(host, Some(&Text::literal(name.to_owned())), &lore);
+    label(host, item, &Text::literal(name.to_owned()), &lore)
+}
+
+/// The same, for lines with item names in them.
+pub fn label(host: &dyn ServerHost, item: &str, name: &Text, lore: &[Text]) -> Option<ItemStack> {
+    let mut stack = stack_of(host, item, 1)?;
+    let _ = stack.set_display(host, Some(name), lore);
     Some(stack)
+}
+
+/// The items a player can buy: in the order they were learned, or everything by name.
+fn known(host: &dyn ServerHost, profile: &Profile) -> Vec<String> {
+    if !profile.all {
+        return profile.known.clone();
+    }
+    let mut all = emc::all();
+    all.retain(|id| item_key(host, id).is_some());
+    all
 }
 
 fn items(host: &mut dyn ServerHost, player: u128, page: usize) -> Vec<Option<ItemStack>> {
     let profile = state::profile(host, player).unwrap_or_default();
+    let known = known(host, &profile);
     let mut out: Vec<Option<ItemStack>> = vec![None; 54];
-    for (i, id) in profile.known.iter().skip(page * PAGE).take(PAGE).enumerate() {
+    for (i, id) in known.iter().skip(page * PAGE).take(PAGE).enumerate() {
         if let Some(mut stack) = stack_of(host, id, 1) {
             let lore = [
                 Text::literal(format!("{} EMC each", fmt(emc::value(id)))),
@@ -60,7 +79,7 @@ fn items(host: &mut dyn ServerHost, player: u128, page: usize) -> Vec<Option<Ite
             out[i] = Some(stack);
         }
     }
-    let pages = profile.known.len().div_ceil(PAGE).max(1);
+    let pages = known.len().div_ceil(PAGE).max(1);
     out[45] = button(host, "minecraft:arrow", "Previous page", &[]);
     out[49] = button(
         host,
@@ -130,7 +149,7 @@ fn table_click(
     let slot = slot as usize;
     let profile = state::profile(host, player).unwrap_or_default();
     if slot < PAGE {
-        let Some(id) = profile.known.get(page * PAGE + slot).cloned() else {
+        let Some(id) = known(host, &profile).get(page * PAGE + slot).cloned() else {
             return;
         };
         let value = emc::value(&id);
@@ -163,7 +182,7 @@ fn table_click(
         return;
     }
     if slot == 45 || slot == 53 {
-        let pages = profile.known.len().div_ceil(PAGE).max(1);
+        let pages = known(host, &profile).len().div_ceil(PAGE).max(1);
         let page = if slot == 45 {
             page.saturating_sub(1)
         } else {
@@ -206,7 +225,11 @@ fn table_click(
             if !p.known.contains(&id) {
                 p.known.push(id.clone());
             }
+            p.all |= id == TOME;
         });
+        if id == TOME {
+            bar(host, who, "You know everything that has an EMC value now");
+        }
     }
     refresh(host, player, window, page);
 }

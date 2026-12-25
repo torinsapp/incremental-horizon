@@ -6,19 +6,7 @@
       "entries": [
         {
           "type": "minecraft:item",
-          "name": "incremental:item_duct",
-          "functions": [
-            {
-              "function": "minecraft:set_components",
-              "components": {
-                "minecraft:can_place_on": [
-                  {
-                    "blocks": "incremental:source_drawer"
-                  }
-                ]
-              }
-            }
-          ]
+          "name": "incremental:item_duct"
         }
       ]
     }

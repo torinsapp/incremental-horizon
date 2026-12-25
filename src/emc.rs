@@ -20,6 +20,7 @@ const BASE: &[(&str, u128)] = &[
     ("incremental:silver_block", 4608),
     ("incremental:lead_ingot", 512),
     ("incremental:lead_block", 4608),
+    ("incremental:nickel_ingot", 1024),
     ("incremental:silicon", 32),
     ("incremental:servo", 316),
     ("incremental:fast_servo", 152_380),
@@ -96,6 +97,17 @@ pub fn load(config: &Path) {
 }
 
 /// An item's EMC; 0 when it has none.
+/// Everything that has a value, by name.
+pub fn all() -> Vec<String> {
+    let mut ids: Vec<String> = VALUES
+        .read()
+        .ok()
+        .and_then(|map| Some(map.as_ref()?.iter().filter(|(_, v)| **v > 0).map(|(id, _)| id.clone()).collect()))
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
 pub fn value(id: &str) -> u128 {
     VALUES
         .read()

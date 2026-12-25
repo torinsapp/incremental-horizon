@@ -12,6 +12,8 @@ pub struct Profile {
     /// Decimal EMC; a `u128` so the late tiers fit.
     pub emc: u128,
     pub known: Vec<String>,
+    /// The tome is learned: the player knows everything that has a value.
+    pub all: bool,
     pub done: Vec<String>,
     /// The room has put this player in place (adventure mode, at the spawn point).
     pub init: bool,
@@ -30,6 +32,7 @@ pub static PROFILE: AttachmentType<Profile> = AttachmentType {
             let mut c = Compound::new();
             set_s(&mut c, "emc", &p.emc.to_string());
             set_list(&mut c, "known", &p.known);
+            set_i(&mut c, "all", i32::from(p.all));
             set_list(&mut c, "done", &p.done);
             set_i(&mut c, "init", i32::from(p.init));
             set_i(&mut c, "free", i32::from(p.free));
@@ -40,6 +43,7 @@ pub static PROFILE: AttachmentType<Profile> = AttachmentType {
             Ok::<Profile, AttachmentError>(Profile {
                 emc: get_s(c, "emc").parse().unwrap_or(0),
                 known: get_list(c, "known"),
+                all: get_i(c, "all") != 0,
                 done: get_list(c, "done"),
                 init: get_i(c, "init") != 0,
                 free: get_i(c, "free") != 0,
@@ -50,6 +54,31 @@ pub static PROFILE: AttachmentType<Profile> = AttachmentType {
     copy_on_death: true,
     sync: false,
 };
+
+/// Whether the Overworld has its room.
+static ROOM: AttachmentType<bool> = AttachmentType {
+    namespace: "incremental",
+    name: "room",
+    default: || false,
+    codec: Some(AttachmentCodec {
+        encode: |built| {
+            let mut c = Compound::new();
+            set_i(&mut c, "built", i32::from(*built));
+            Ok(c)
+        },
+        decode: |c: &Compound| Ok::<bool, AttachmentError>(get_i(c, "built") != 0),
+    }),
+    copy_on_death: false,
+    sync: false,
+};
+
+pub fn room_built(host: &mut dyn ServerHost) -> bool {
+    ROOM.get(host, Holder::Level).unwrap_or(false)
+}
+
+pub fn note_room(host: &mut dyn ServerHost) {
+    let _ = ROOM.set(host, Holder::Level, true);
+}
 
 pub fn profile(host: &mut dyn ServerHost, player: u128) -> Option<Profile> {
     PROFILE.get(host, Holder::Player(player)).ok()

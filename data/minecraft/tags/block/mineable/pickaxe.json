@@ -24,6 +24,8 @@
     "incremental:elder_block",
     "incremental:terra_block",
     "incremental:dark_matter_block",
-    "incremental:red_matter_block"
+    "incremental:red_matter_block",
+    "incremental:energy_cell",
+    "incremental:energy_duct"
   ]
 }

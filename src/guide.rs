@@ -15,16 +15,17 @@
 //! reward   survival | playtime | tell <text>
 //! ```
 //!
-//! Without a file the guide holds only the built-in chapter that explains the blocks.
+//! After the pack's chapters come two of the mod's own: how the blocks work, and what the crusher
+//! and the mana pool make.
 
 use std::path::Path;
 use std::sync::RwLock;
 
 use mod_api::{GameMode, ItemStack, MenuReplace, PlayerRef, ServerHost, Text};
 
-use crate::state;
-use crate::table::{button, set_open, Open, PAGE};
-use crate::util::{stack_id, stack_of, tell};
+use crate::table::{button, label, set_open, Open, PAGE};
+use crate::util::{named, stack_id, stack_of, tell};
+use crate::{machines, state, works};
 
 #[derive(Clone)]
 pub enum Task {
@@ -49,6 +50,9 @@ pub struct Quest {
     pub deps: Vec<String>,
     pub tasks: Vec<Task>,
     pub rewards: Vec<Reward>,
+    /// Set on a recipe: the block that works its icon into these items, each with its count and
+    /// its chance in a thousand. There is nothing to complete then.
+    pub recipe: Option<(&'static str, Vec<works::Gives>)>,
 }
 
 #[derive(Clone, Default)]
@@ -64,21 +68,23 @@ const BASICS: &[(&str, &str, &str)] = &[
     ("Transmutation Table", "incremental:stone_table",
      "Right click the table. Click a stack in your inventory to burn it for EMC; the first one you burn is learned. Click a learned item to buy it back with EMC. Ores and dusts are worth nothing until they are smelted."),
     ("Personal EMC Link", "incremental:emc_link",
-     "Whatever a machine or a duct hands to your link becomes your EMC. Nothing is learned that way, so learn an item at the table first."),
+     "Whatever a hopper, a duct or a machine hands to your link becomes your EMC, and so does what you put in its slots: right click it to open it. Nothing is learned that way, so learn an item at the table first."),
     ("Endless Drawer", "incremental:source_drawer",
-     "A drawer never runs out. Right click it for a stack, or let a duct pull from it."),
+     "A drawer never runs out. A hopper below it or a duct beside it takes from it. In adventure mode your hands cannot."),
     ("Item Duct and Servo", "incremental:item_duct",
-     "Right click a duct that touches a drawer with a Servo. It then feeds the machines the duct line reaches. A High-Speed Servo moves far more."),
+     "Right click a duct that touches a drawer with a Servo: every three seconds it sends eight items to the machine, crate or chest the duct line touches. A High-Speed Servo sends 64 every half second. Sneak and right click with an empty hand to take the servo back."),
     ("Item Conduit", "incremental:conduit",
-     "A conduit is a duct with its own motor. Right click it to switch extracting on or off."),
+     "A conduit is a duct with its own motor: four items about twice a second. Right click it to switch it on or off."),
+    ("Power", "incremental:energy_cell",
+     "The Endless Energy Cell never runs down. Its energy ducts bring power to every machine they touch, and each machine stores some: hold the pointer over the red bar on its screen."),
     ("Powered Furnace", "incremental:furnace",
-     "Smelts what it is given and hands the result to the block below. Right click with items to load it, with an empty hand to take what it holds, and sneak-click to switch auto-output. Kits make it faster. The Ore Doubling Augment doubles ore, costs half as much time again, and leaves the furnace taking nothing but ore."),
+     "Right click it to open its screen. It smelts ores, dusts, cobblestone and sand. A right click with a machine kit makes it faster. After that it has room for an Ore Doubling Augment: two ingots from each ore for half as much power again, but then it takes nothing except ores. The Output button sends what it makes into the block below; switch it off to keep it."),
     ("Crusher and Alloy Smelter", "incremental:crusher",
-     "Both need a Capacitor: right click the machine with one. The crusher turns ore into dust, sometimes with a by-product; the smelter turns dust into ingots. A Dense Capacitor makes either five times as fast. Grinding Balls loaded into a crusher give more dust and make it quicker."),
+     "Neither runs without a Capacitor: right click the machine with one, or put it in its slot. The crusher turns an ore into two dusts, sometimes with something else besides; the smelter turns three dusts at a time into ingots. A Dense Capacitor makes either five times as fast. Grinding Balls in a crusher give more for less power. Their Output button is off at first."),
     ("Open Crate, Mana Pool, Item Collector", "incremental:mana_pool",
-     "A crate drops what it is given. A pool infuses string, redstone and iron ingots dropped into it. A collector next to your link sweeps up finished items within three blocks."),
+     "A crate drops what it is given. A pool infuses string, redstone and iron ingots dropped into it. A collector next to your link sweeps up finished items within five blocks."),
     ("Pedestal and Watch of Hours", "incremental:pedestal",
-     "A Watch of Hours on a pedestal speeds up every machine and duct within four blocks."),
+     "A Watch of Hours on a pedestal speeds up machines, collectors and flowers within four blocks. A machine then uses power faster than it comes in, so it ends up about four times as fast. Ducts are not sped up."),
     ("Fuel and Matter", "incremental:eternal_fuel",
      "A Catalyst Stone (redstone, glowstone dust and a diamond) is not used up by crafting. With it, four coal make Dense Coal, four of those Radiant Fuel, four of those Eternal Fuel. Eight Eternal Fuel around a diamond block make Dark Matter; six with three Dark Matter make Red Matter; six with three Red Matter make Magenta Matter."),
     ("Collectors and Flowers", "incremental:emc_collector",
@@ -98,6 +104,25 @@ fn basics() -> Chapter {
                 icon: (*icon).to_owned(),
                 text: vec![(*text).to_owned()],
                 tasks: vec![Task::Check],
+                ..Quest::default()
+            })
+            .collect(),
+    }
+}
+
+/// What the machines make, read from their own tables.
+fn recipes() -> Chapter {
+    let crushed = works::crushing().map(|(input, gives)| (input, "a Crusher", gives.to_vec()));
+    let infused = machines::infusing().map(|(input, made)| (input, "a Mana Pool", vec![(made, 1, 1000)]));
+    Chapter {
+        title: "Machine recipes".to_owned(),
+        icon: "incremental:crusher".to_owned(),
+        quests: crushed
+            .chain(infused)
+            .map(|(input, by, gives)| Quest {
+                id: format!("recipe {input}"),
+                icon: input.to_owned(),
+                recipe: Some((by, gives)),
                 ..Quest::default()
             })
             .collect(),
@@ -153,6 +178,7 @@ pub fn load(config: &Path) {
         }
     }
     chapters.push(basics());
+    chapters.push(recipes());
     if let Ok(mut slot) = GUIDE.write() {
         *slot = chapters;
     }
@@ -178,12 +204,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         lines.push(line);
     }
     lines
-}
-
-fn item_name(host: &dyn ServerHost, id: &str) -> String {
-    stack_of(host, id, 1)
-        .and_then(|stack| stack.display_name_plain(host))
-        .unwrap_or_else(|| id.to_owned())
 }
 
 fn count_of(host: &dyn ServerHost, who: PlayerRef, id: &str) -> u32 {
@@ -241,40 +261,53 @@ fn items(host: &mut dyn ServerHost, player: u128, chapter: usize) -> Vec<Option<
     let mut out: Vec<Option<ItemStack>> = vec![None; 54];
     if let Some(current) = all.get(chapter) {
         for (i, quest) in current.quests.iter().take(PAGE).enumerate() {
-            let mut lore: Vec<String> = Vec::new();
+            let mut lore: Vec<Text> = Vec::new();
+            if let Some((by, gives)) = &quest.recipe {
+                for (item, count, chance) in gives {
+                    let odds = match chance {
+                        1000 => String::new(),
+                        _ => format!(", {}% of the time", f64::from(*chance) / 10.0),
+                    };
+                    lore.push(named(host, format!("{count} x "), item, &odds));
+                }
+                if *by == "a Crusher" {
+                    lore.push(Text::literal("More with a Grinding Ball in it"));
+                }
+                let title = named(host, "", &quest.icon, &format!(" in {by}"));
+                out[i] = label(host, &quest.icon, &title, &lore);
+                continue;
+            }
             for line in &quest.text {
-                lore.extend(wrap(line, 44));
+                lore.extend(wrap(line, 44).into_iter().map(Text::literal));
             }
             for task in &quest.tasks {
                 match task {
-                    Task::Item { id, count, consume } => lore.push(format!(
-                        "Needs: {count} x {}{}",
-                        item_name(host, id),
-                        if *consume { " (taken)" } else { "" }
-                    )),
+                    Task::Item { id, count, consume } => {
+                        let taken = if *consume { " (taken)" } else { "" };
+                        lore.push(named(host, format!("Needs: {count} x "), id, taken));
+                    }
                     Task::Check => {}
                 }
             }
             for reward in &quest.rewards {
                 match reward {
-                    Reward::Item { id, count } => lore.push(format!("Reward: {count} x {}", item_name(host, id))),
-                    Reward::Survival => lore.push("Reward: survival mode".to_owned()),
-                    Reward::Playtime => lore.push("Reward: your time".to_owned()),
+                    Reward::Item { id, count } => lore.push(named(host, format!("Reward: {count} x "), id, "")),
+                    Reward::Survival => lore.push(Text::literal("Reward: survival mode")),
+                    Reward::Playtime => lore.push(Text::literal("Reward: your time")),
                     Reward::Tell(_) => {}
                 }
             }
             let finished = done.contains(&quest.id);
             let waiting: Vec<&String> = quest.deps.iter().filter(|d| !done.contains(d)).collect();
-            if finished {
-                lore.push("Done".to_owned());
-            } else if let Some(first) = waiting.first() {
-                lore.push(format!("Locked: finish \"{}\" first", find_title(&all, first)));
-            } else {
-                lore.push("Click to complete".to_owned());
-            }
+            lore.push(Text::literal(match waiting.first() {
+                _ if finished => "Done".to_owned(),
+                Some(first) => format!("Locked: finish \"{}\" first", find_title(&all, first)),
+                None => "Click to complete".to_owned(),
+            }));
             let icon = if quest.icon.is_empty() { "minecraft:paper" } else { quest.icon.as_str() };
-            let mut stack = button(host, icon, &title_of(quest), &lore)
-                .or_else(|| button(host, "minecraft:paper", &title_of(quest), &lore));
+            let title = Text::literal(title_of(quest));
+            let mut stack = label(host, icon, &title, &lore)
+                .or_else(|| label(host, "minecraft:paper", &title, &lore));
             if let Some(stack) = stack.as_mut() {
                 stack.set_glint_override(host, Some(finished));
             }
@@ -285,7 +318,12 @@ fn items(host: &mut dyn ServerHost, player: u128, chapter: usize) -> Vec<Option<
         let icon = if c.icon.is_empty() { "minecraft:book" } else { c.icon.as_str() };
         let total = c.quests.len();
         let finished = c.quests.iter().filter(|q| done.contains(&q.id)).count();
-        let mut stack = button(host, icon, &c.title, &[format!("{finished} of {total} done")]);
+        let count = if c.quests.iter().any(|q| q.recipe.is_some()) {
+            format!("{total} recipes")
+        } else {
+            format!("{finished} of {total} done")
+        };
+        let mut stack = button(host, icon, &c.title, &[count]);
         if let Some(stack) = stack.as_mut() {
             stack.set_glint_override(host, Some(i == chapter));
         }
@@ -329,15 +367,18 @@ pub fn clicked(host: &mut dyn ServerHost, player: u128, window: i32, chapter: us
     let Some(profile) = state::profile(host, player) else {
         return;
     };
-    if profile.done.contains(&quest.id) || quest.deps.iter().any(|d| !profile.done.contains(d)) {
+    if quest.recipe.is_some()
+        || profile.done.contains(&quest.id)
+        || quest.deps.iter().any(|d| !profile.done.contains(d))
+    {
         return;
     }
     for task in &quest.tasks {
         if let Task::Item { id, count, .. } = task {
             let have = count_of(host, who, id);
             if have < *count {
-                let name = item_name(host, id);
-                tell(host, who, format!("You need {count} x {name} (you have {have})."));
+                let line = named(host, format!("You need {count} x "), id, &format!(" (you have {have})."));
+                let _ = who.tell(host, line);
                 return;
             }
         }

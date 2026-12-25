@@ -17,11 +17,12 @@ use std::path::Path;
 use std::sync::RwLock;
 
 use mod_api::{
-    BlockState, BlockUpdateFlags, Compound, GameMode, HostTransaction, ItemPlace, ItemResource, LevelRef, ServerHost,
+    BlockState, BlockUpdateFlags, Compound, GameMode, HostTransaction, ItemPlace, ItemResource,
+    LevelDimension, LevelRef, PlayerRespawnPositionEvent, ServerHost,
 };
 
 use crate::util::{block_id, offset, parse_state, set_i, set_s, stack_of, tell};
-use crate::{machines, state};
+use crate::{machines, power, state, works};
 
 /// The room's corner in the Overworld: two by two chunks from the origin, above the terrain.
 pub const ORIGIN: [i32; 3] = [0, 200, 0];
@@ -83,6 +84,15 @@ pub fn present() -> bool {
     LAYOUT.read().map(|l| l.is_some()).unwrap_or(false)
 }
 
+/// Whether the room's file is from before the machines needed power.
+fn unpowered() -> bool {
+    let guard = LAYOUT.read();
+    guard.ok().as_ref().and_then(|layout| layout.as_ref()).is_some_and(|layout| {
+        let has = |block: &str| layout.blocks.iter().any(|(_, state)| state.split('[').next() == Some(block));
+        works::MACHINES.iter().any(|machine| has(machine)) && !has(power::CELL)
+    })
+}
+
 fn spawn_point() -> Option<[f64; 3]> {
     let guard = LAYOUT.read().ok()?;
     let layout = guard.as_ref()?;
@@ -100,7 +110,8 @@ fn ensure_built(host: &mut dyn ServerHost, level: LevelRef) -> Option<bool> {
     }
     let (marker_at, marker_state) = layout.blocks.first()?;
     let marker = marker_state.split('[').next().unwrap_or("");
-    if block_id(host, level, offset(ORIGIN, *marker_at)) == marker {
+    if state::room_built(host) || block_id(host, level, offset(ORIGIN, *marker_at)) == marker {
+        state::note_room(host);
         return Some(false);
     }
     let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
@@ -148,6 +159,7 @@ fn ensure_built(host: &mut dyn ServerHost, level: LevelRef) -> Option<bool> {
     if missing > 0 {
         eprintln!("incremental: {missing} stacks of the room could not be put in their container");
     }
+    state::note_room(host);
     Some(true)
 }
 
@@ -174,27 +186,45 @@ pub fn settle(host: &mut dyn ServerHost, player: u128) {
         return;
     };
     who.entity().teleport_to(host, spawn, None);
-    who.set_game_mode(host, GameMode::Adventure);
+    if !state::profile(host, player).is_some_and(|p| p.free) {
+        who.set_game_mode(host, GameMode::Adventure);
+    }
     if let Some(book) = stack_of(host, "incremental:guide", 1) {
         let _ = who.give_stack(host, book);
     }
     state::update(host, player, |p| p.init = true);
-    if built {
+    if built && unpowered() {
+        tell(host, who, "This room has machines and no power. Run the pack's importer again, then start a new world.");
+    } else if built {
         tell(host, who, "The room is built. Right click with the Room Guide to see what to do.");
     } else {
         tell(host, who, "Welcome to the room. Right click with the Room Guide to see what to do.");
     }
 }
 
-/// After a death, a player still held in the room goes back to its spawn point.
+/// Where a player who was put in the room comes back after a death, without a bed or an anchor. The
+/// world around the room may be empty, so its own spawn point would drop them into the void.
+fn home(host: &mut dyn ServerHost, player: u128) -> Option<[f64; 3]> {
+    state::profile(host, player).filter(|p| p.init)?;
+    spawn_point()
+}
+
 pub fn respawn(host: &mut dyn ServerHost, player: u128) {
-    let Some(profile) = state::profile(host, player) else {
+    let (Some(home), Some(who)) = (home(host, player), host.player(player)) else {
         return;
     };
-    if !profile.init || profile.free {
+    if !matches!(who.respawn_config(host), Some(Some(_))) {
+        who.entity().teleport_to_level(host, OVERWORLD, home, None);
+    }
+}
+
+/// The same for a player whose bed or anchor turns out to be gone.
+pub fn respawn_without_bed(host: &mut dyn ServerHost, event: &mut PlayerRespawnPositionEvent<'_>) {
+    if !event.missing_respawn_block {
         return;
     }
-    if let (Some(spawn), Some(who)) = (spawn_point(), host.player(player)) {
-        who.entity().teleport_to_level(host, OVERWORLD, spawn, None);
+    if let Some(home) = home(host, event.player.uuid()) {
+        *event.level = LevelDimension::Overworld;
+        *event.position = home;
     }
 }

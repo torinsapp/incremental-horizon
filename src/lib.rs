@@ -8,11 +8,14 @@
 mod emc;
 mod guide;
 mod layout;
+mod link;
 mod machines;
+mod power;
 mod state;
 mod table;
 mod util;
 mod vanilla;
+mod works;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,20 +23,23 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mod_api::{
-    self, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent,
-    BlockPart, Command, CommandArgumentValue, Compound, DataPackFilesEvent, Flow, Hand, Hooks,
-    Host, HostSide, InteractionResult, ItemPart, MenuClickedEvent, MenuClosedEvent,
-    OnBlockPlacedByEvent, PlayerRespawnedEvent, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent,
-    InstanceDirectory, OnDestroyedByPlayerEvent, ServerHost, ServerStartedEvent, ServerTickEvent, ServerTickPhase, Text,
+    self, BlockDropsEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent,
+    BlockPart, Command, CommandArgumentValue, Compound, DataPackFilesEvent, DatapackSyncEvent, Flow, Hand, Hooks,
+    Host, HostSide, InstanceDirectory, InteractionResult, ItemKey, ItemPart, ItemStack,
+    LevelHost, LevelRandomHost, LootDropsEvent, MenuClickedEvent, MenuClosedEvent, OnBlockPlacedByEvent,
+    PlayerRespawnPositionEvent, PlayerRespawnedEvent, PreRemoveSideEffectsEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent, ServerHost,
+    ServerStartedEvent, ServerTickEvent, ServerTickPhase, Text,
 };
 
-use util::{bar_quiet, block_id, fmt, set_s, stack_id};
+use util::{bar_quiet, block_id, fmt, get_i, set_s, stack_id};
 
 /// One of the mod's block entities: it ticks if its block does anything on its own.
 struct EntityPart {
     block: &'static str,
     ticks: bool,
+    /// What a click can fit to it: the number that says so, its value, and the item.
+    fitted: Vec<(&'static str, i32, ItemKey)>,
 }
 
 #[mod_api::horizon_part]
@@ -50,20 +56,39 @@ impl BlockEntityPart for EntityPart {
             *event.reply = BlockEntityTickReply::Unchanged;
         }
     }
+
+    /// A broken duct gives back its servo, a pedestal its watch.
+    fn pre_remove_side_effects(&self, _: &mut dyn LevelRandomHost, event: &mut PreRemoveSideEffectsEvent<'_>) {
+        let nbt = &event.entity.nbt;
+        let fitted = self.fitted.iter().filter(|(key, value, _)| get_i(nbt, key) == *value);
+        event.drops.extend(fitted.filter_map(|(_, _, item)| ItemStack::new(*item, 1)));
+    }
 }
 
-/// A broken duct gives back the servo fitted to it.
-struct DuctPart;
+/// What a right click with the main hand opens or uses.
+enum Use {
+    Table,
+    Guide,
+    Block,
+}
 
-#[mod_api::horizon_part]
-impl BlockPart for DuctPart {
-    fn on_destroyed_by_player(
-        &self,
-        host: &mut dyn ServerHost,
-        event: &mut OnDestroyedByPlayerEvent<'_>,
-    ) -> Option<bool> {
-        machines::drop_servo(host, event.pos);
-        None
+/// Both sides of the game ask this and must come to the same answer: a player's own game that
+/// does not know that a click is used goes on with the other hand.
+fn use_of(host: &dyn Host, player: u128, pos: [i32; 3], held: &str) -> Option<Use> {
+    let who = host.player(player)?;
+    let block = block_id(host, who.level(host)?, pos);
+    if who.is_spectator(host).unwrap_or(false) {
+        // Spectators look into machines and touch nothing.
+        return works::MACHINES.contains(&block.as_str()).then_some(Use::Block);
+    }
+    match held {
+        "incremental:pocket_table" => Some(Use::Table),
+        "incremental:guide" => Some(Use::Guide),
+        _ => {
+            let sneaking = who.is_secondary_use_active(host).unwrap_or(false);
+            let is_block = host.block_key(held).is_some();
+            machines::takes_click(&block, held, is_block, sneaking).then_some(Use::Block)
+        }
     }
 }
 
@@ -121,11 +146,15 @@ impl Hooks for Mod {
         note_home(cx);
         for (name, block, ticks) in machines::ENTITIES {
             let kind = r.block_entity_type(name).blocks(&[block]).build();
-            let _ = r.block_entity_part(&kind, EntityPart { block, ticks: *ticks });
+            let fitted = machines::FITTED.iter().filter(|(of, ..)| of == block);
+            let fitted = fitted.map(|(_, key, value, item)| (*key, *value, r.item_key(item))).collect();
+            let _ = r.block_entity_part(&kind, EntityPart { block, ticks: *ticks, fitted });
         }
-        let duct = r.block_key(machines::DUCT);
-        r.block_part(duct, DuctPart);
-        for block in [machines::LINK, machines::EMC_COLLECTOR, machines::FLOWER] {
+        works::register(r);
+        link::register(r);
+        power::register(r);
+        machines::register(r);
+        for block in [link::LINK, machines::EMC_COLLECTOR, machines::FLOWER] {
             let key = r.item_key(block);
             r.item_part(key, OwnerPart);
         }
@@ -153,6 +182,12 @@ impl Hooks for Mod {
     }
 
     fn server_started(&self, _: &mut dyn ServerHost, _: &mut ServerStartedEvent) {
+        // Nothing noted in the world that was open before holds in this one.
+        machines::forget();
+        power::forget();
+        if let Ok(mut map) = LAST_EMC.lock() {
+            *map = None;
+        }
         load_config();
     }
 
@@ -223,36 +258,63 @@ impl Hooks for Mod {
         layout::respawn(host, event.player);
     }
 
+    fn player_respawn_position(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnPositionEvent<'_>) {
+        layout::respawn_without_bed(host, event);
+    }
+
+    /// A player's game knows the recipes of the mods, not those of the world's data packs, where a
+    /// pack keeps its own: send them, so recipe viewers list them too.
+    fn datapack_sync(&self, _: &mut dyn ServerHost, event: &mut DatapackSyncEvent<'_>) {
+        let crafting = "minecraft:crafting";
+        if !event.recipe_types.iter().any(|kind| kind == crafting) {
+            event.recipe_types.push(crafting.to_owned());
+        }
+    }
+
+    fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
+        let block = level.state_block(event.state).unwrap_or("");
+        if matches!(block, machines::DRAWER | machines::FURNACE) {
+            if let Some(nbt) = event.block_entity.and_then(|entity| level.block_entity_data(entity)) {
+                for drop in event.drops.iter_mut() {
+                    machines::keep_data(level, block, &nbt, &mut drop.stack);
+                }
+            }
+        }
+        Flow::Continue
+    }
+
+    fn loot_drops(&self, host: &mut dyn ServerHost, event: &mut LootDropsEvent<'_>) {
+        machines::placeable_drops(host, event.drops);
+    }
+
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
-        let HostSide::Server(host) = host else {
-            return Flow::Continue;
-        };
         let click = event.click;
         if !matches!(click.hand, Hand::Main) {
             return Flow::Continue;
         }
-        let Some(level) = host.level(click.dimension.key().id()) else {
-            return Flow::Continue;
-        };
-        let held = click
-            .stack
-            .filter(|stack| stack.count() > 0)
-            .map(|stack| (stack_id(host, stack), stack.count()));
-        let used = match held.as_ref().map(|(item, _)| item.as_str()) {
-            Some("incremental:pocket_table") => {
-                table::open(host, click.player);
-                true
+        let stack = click.stack.filter(|stack| stack.count() > 0);
+        let used = match host {
+            HostSide::Client(host) => {
+                let held = stack.map_or(String::new(), |stack| stack_id(host, stack));
+                use_of(host, click.player, click.pos, &held).is_some()
             }
-            Some("incremental:guide") => {
-                guide::open(host, click.player);
-                true
-            }
-            _ => {
-                let block = block_id(host, level, click.pos);
-                let item = held.as_ref().map_or("", |(item, _)| item.as_str());
-                machines::answers(&block)
-                    && !machines::goes_on(item, &block)
-                    && machines::interact(host, level, click.pos, click.player, held)
+            HostSide::Server(host) => {
+                let held = stack.map_or(String::new(), |stack| stack_id(host, stack));
+                match use_of(host, click.player, click.pos, &held) {
+                    Some(Use::Table) => {
+                        table::open(host, click.player);
+                        true
+                    }
+                    Some(Use::Guide) => {
+                        guide::open(host, click.player);
+                        true
+                    }
+                    Some(Use::Block) => {
+                        let count = stack.map_or(0, ItemStack::count);
+                        machines::interact(host, click.pos, click.player, &held, count)
+                    }
+                    None => false,
+                }
             }
         };
         if used {
@@ -264,14 +326,18 @@ impl Hooks for Mod {
 
     /// The pocket tablet and the guide also open with a right click at nothing.
     fn right_click_item(&self, host: HostSide<'_>, event: &mut RightClickItemEvent<'_>) -> Flow {
-        let HostSide::Server(host) = host else {
-            return Flow::Continue;
-        };
         let click = event.click;
-        match stack_id(host, click.stack).as_str() {
-            "incremental:pocket_table" => table::open(host, click.player),
-            "incremental:guide" => guide::open(host, click.player),
-            _ => return Flow::Continue,
+        match host {
+            HostSide::Client(host) => {
+                if !matches!(stack_id(host, click.stack).as_str(), "incremental:pocket_table" | "incremental:guide") {
+                    return Flow::Continue;
+                }
+            }
+            HostSide::Server(host) => match stack_id(host, click.stack).as_str() {
+                "incremental:pocket_table" => table::open(host, click.player),
+                "incremental:guide" => guide::open(host, click.player),
+                _ => return Flow::Continue,
+            },
         }
         *event.cancellation_result = InteractionResult::Success;
         Flow::Cancel
