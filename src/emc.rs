@@ -96,7 +96,6 @@ pub fn load(config: &Path) {
     }
 }
 
-/// An item's EMC; 0 when it has none.
 /// Everything that has a value, by name.
 pub fn all() -> Vec<String> {
     let mut ids: Vec<String> = VALUES
@@ -108,6 +107,7 @@ pub fn all() -> Vec<String> {
     ids
 }
 
+/// An item's EMC; 0 when it has none.
 pub fn value(id: &str) -> u128 {
     VALUES
         .read()

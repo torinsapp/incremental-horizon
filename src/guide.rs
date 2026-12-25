@@ -24,7 +24,7 @@ use std::sync::RwLock;
 use mod_api::{GameMode, ItemStack, MenuReplace, PlayerRef, ServerHost, Text};
 
 use crate::table::{button, label, set_open, Open, PAGE};
-use crate::util::{named, stack_id, stack_of, tell};
+use crate::util::{max_stack, named, stack_id, stack_of, tell};
 use crate::{machines, state, works};
 
 #[derive(Clone)]
@@ -66,15 +66,15 @@ static GUIDE: RwLock<Vec<Chapter>> = RwLock::new(Vec::new());
 
 const BASICS: &[(&str, &str, &str)] = &[
     ("Transmutation Table", "incremental:stone_table",
-     "Right click the table. Click a stack in your inventory to burn it for EMC; the first one you burn is learned. Click a learned item to buy it back with EMC. Ores and dusts are worth nothing until they are smelted."),
+     "Right click the table. Click a stack in your inventory to burn it for EMC; the first one you burn is learned. Click a learned item to buy it back with EMC. Ores and metal dusts are worth nothing until they are smelted."),
     ("Personal EMC Link", "incremental:emc_link",
      "Whatever a hopper, a duct or a machine hands to your link becomes your EMC, and so does what you put in its slots: right click it to open it. Nothing is learned that way, so learn an item at the table first."),
     ("Endless Drawer", "incremental:source_drawer",
      "A drawer never runs out. A hopper below it or a duct beside it takes from it. In adventure mode your hands cannot."),
     ("Item Duct and Servo", "incremental:item_duct",
-     "Right click a duct that touches a drawer with a Servo: every three seconds it sends eight items to the machine, crate or chest the duct line touches. A High-Speed Servo sends 64 every half second. Sneak and right click with an empty hand to take the servo back."),
+     "Right click a duct that touches a drawer with a Servo: every three seconds it sends eight items to the machine, crate or chest the duct line touches. A High-Speed Servo sends 64 every half second, and a click with one on a duct that has a Servo swaps the two. Sneak and right click with an empty hand to take the servo back."),
     ("Item Conduit", "incremental:conduit",
-     "A conduit is a duct with its own motor: four items about twice a second. Right click it to switch it on or off."),
+     "A conduit is a duct with its own motor: four items about twice a second. Right click the one that touches the drawer to switch it on or off, as often as you like."),
     ("Power", "incremental:energy_cell",
      "The Endless Energy Cell never runs down. Its energy ducts bring power to every machine they touch, and each machine stores some: hold the pointer over the red bar on its screen."),
     ("Powered Furnace", "incremental:furnace",
@@ -82,13 +82,17 @@ const BASICS: &[(&str, &str, &str)] = &[
     ("Crusher and Alloy Smelter", "incremental:crusher",
      "Neither runs without a Capacitor: right click the machine with one, or put it in its slot. The crusher turns an ore into two dusts, sometimes with something else besides; the smelter turns three dusts at a time into ingots. A Dense Capacitor makes either five times as fast. Grinding Balls in a crusher give more for less power. Their Output button is off at first."),
     ("Open Crate, Mana Pool, Item Collector", "incremental:mana_pool",
-     "A crate drops what it is given. A pool infuses string, redstone and iron ingots dropped into it. A collector next to your link sweeps up finished items within five blocks."),
+     "A crate drops what it is given. A pool infuses string, redstone and iron ingots dropped into it. A collector next to your link sweeps up what has lain within five blocks of it for two and a half seconds and has a value, so be quick to pick up what you want to learn. A right click switches a collector off and on. It leaves servos, watches and ducts that broke off alone."),
     ("Pedestal and Watch of Hours", "incremental:pedestal",
-     "A Watch of Hours on a pedestal speeds up machines, collectors and flowers within four blocks. A machine then uses power faster than it comes in, so it ends up about four times as fast. Ducts are not sped up."),
+     "A Watch of Hours on a pedestal speeds up machines, Fading Collectors and flowers within four blocks. A machine then uses power faster than it comes in, so it ends up about four times as fast. Ducts and Item Collectors are not sped up."),
     ("Fuel and Matter", "incremental:eternal_fuel",
      "A Catalyst Stone (redstone, glowstone dust and a diamond) is not used up by crafting. With it, four coal make Dense Coal, four of those Radiant Fuel, four of those Eternal Fuel. Eight Eternal Fuel around a diamond block make Dark Matter; six with three Dark Matter make Red Matter; six with three Red Matter make Magenta Matter."),
     ("Collectors and Flowers", "incremental:emc_collector",
      "A Fading Collector and an EMC Flower make EMC for whoever placed them."),
+    ("Recipes", "minecraft:crafting_table",
+     "The recipe book at the crafting table has every recipe of these rooms. What the crusher and the pool make is in the next chapter."),
+    ("Sash and Chestplate", "incremental:spring_sash",
+     "The Spring Sash and the Chestplate of Plenty work from anywhere in your inventory. There is nothing to put on."),
 ];
 
 fn basics() -> Chapter {
@@ -391,8 +395,14 @@ pub fn clicked(host: &mut dyn ServerHost, player: u128, window: i32, chapter: us
     for reward in &quest.rewards {
         match reward {
             Reward::Item { id, count } => {
-                if let Some(stack) = stack_of(host, id, *count) {
+                let mut left = *count;
+                while left > 0 {
+                    let part = left.min(max_stack(host, id));
+                    let Some(stack) = stack_of(host, id, part) else {
+                        break;
+                    };
                     let _ = who.give_stack(host, stack);
+                    left -= part;
                 }
             }
             Reward::Survival => {

@@ -140,24 +140,13 @@ impl EnergyHandler for Buffer {
         if take == 0 {
             return 0;
         }
-        let Some(entity) = host.block_entity(self.level, self.pos) else {
-            return 0;
-        };
-        // Loading the change empties the numbers an open screen shows, so they are put back.
-        let shown = entity.data_slots(host);
         let mut change = Compound::new();
         set_i(&mut change, "energy", held + take as i32);
         if self.block != FURNACE {
             set_i(&mut change, &fed_at, now);
             set_i(&mut change, &fed, taken + take as i32);
         }
-        if !entity.merge_data_quiet(host, change).unwrap_or(false) {
-            return 0;
-        }
-        if let Some(shown) = shown {
-            let _ = entity.set_data_slots(host, shown);
-        }
-        take
+        if machines::merge_quiet(host, self.level, self.pos, change) { take } else { 0 }
     }
 
     fn extract(&self, _: &mut dyn ServerHost, _: &Transaction, _: u32) -> u32 {

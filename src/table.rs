@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use mod_api::{HostTransaction, ItemPlace, ItemStack, MenuReplace, ServerHost, Text};
 
 use crate::state::Profile;
-use crate::util::{bar, fmt, item_key, max_stack, stack_id, stack_of};
+use crate::util::{bar, fmt, item_key, max_stack, stack_id, stack_of, tell};
 use crate::{emc, guide, state};
 
 pub const PAGE: usize = 45;
@@ -71,8 +71,10 @@ fn items(host: &mut dyn ServerHost, player: u128, page: usize) -> Vec<Option<Ite
     let mut out: Vec<Option<ItemStack>> = vec![None; 54];
     for (i, id) in known.iter().skip(page * PAGE).take(PAGE).enumerate() {
         if let Some(mut stack) = stack_of(host, id, 1) {
+            let value = emc::value(id);
+            let price = format!("{} EMC each{}", fmt(value), if value > profile.emc { ", more than you have" } else { "" });
             let lore = [
-                Text::literal(format!("{} EMC each", fmt(emc::value(id)))),
+                Text::literal(price),
                 Text::literal("Click: 1   Right click: 16   Shift click: a stack".to_owned()),
             ];
             let _ = stack.set_display(host, None, &lore);
@@ -109,8 +111,20 @@ fn refresh(host: &mut dyn ServerHost, player: u128, window: i32, page: usize) {
     set_open(player, Some(Open::Table { window, page }));
 }
 
-/// `menu_clicked` for any menu the mod has open for this player.
+/// A player's EMC changed: write it in the table they have open.
+pub fn show_emc(host: &mut dyn ServerHost, player: u128) {
+    if let Some(Open::Table { window, page }) = get_open(player) {
+        refresh(host, player, window, page);
+    }
+}
+
+/// `menu_clicked` for any menu the mod has open for this player. `mode` is 0 for a click and 1 with
+/// shift. The others do nothing here: a number key, F or Q over a slot, and what the game adds after
+/// a double click.
 pub fn clicked(host: &mut dyn ServerHost, player: u128, window: i32, slot: i32, button: i32, mode: i32) {
+    if !matches!(mode, 0 | 1) {
+        return;
+    }
     match get_open(player) {
         Some(Open::Table { window: w, page }) if w == window => {
             table_click(host, player, window, page, slot, button, mode);
@@ -122,10 +136,16 @@ pub fn clicked(host: &mut dyn ServerHost, player: u128, window: i32, slot: i32, 
     }
 }
 
-pub fn closed(player: u128, window: i32) {
+pub fn closed(host: &mut dyn ServerHost, player: u128, window: i32) {
     match get_open(player) {
         Some(Open::Table { window: w, .. }) | Some(Open::Guide { window: w, .. }) if w == window => {
             set_open(player, None);
+            // F over a slot shows this player a stack in the off hand that is not there, as the game
+            // takes back only what is in the menu. Clearing the empty cursor sends the inventory again.
+            let own = host.player(player).and_then(|who| who.container_menu(host));
+            if let Some(own) = own.filter(|m| m.container_id(host) == Some(0) && matches!(m.carried(host), Some(None))) {
+                own.discard_carried(host);
+            }
         }
         _ => {}
     }
@@ -168,6 +188,7 @@ fn table_click(
         let count = want.min(afford);
         if count == 0 {
             bar(host, who, format!("Not enough EMC: one costs {}", fmt(value)));
+            refresh(host, player, window, page);
             return;
         }
         let Some(stack) = stack_of(host, &id, count) else {
@@ -205,7 +226,8 @@ fn table_click(
     let id = stack_id(host, &stack);
     let value = emc::value(&id);
     if value == 0 {
-        bar(host, who, "That has no EMC value.");
+        // The line over the hotbar is behind the open menu.
+        tell(host, who, "That has no EMC value.");
         return;
     }
     let Some(resource) = place.resource(host) else {

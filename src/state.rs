@@ -2,10 +2,10 @@
 //! they have finished and whether the room has set them up.
 
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentType, Compound, Holder, ServerHost,
+    AttachmentCodec, AttachmentError, AttachmentType, Compound, Holder, ServerHost, Tag,
 };
 
-use crate::util::{get_i, get_list, get_s, set_i, set_list, set_s};
+use crate::util::{get_i, get_list, get_s, set_i, set_list, set_s, tag};
 
 #[derive(Clone, Default)]
 pub struct Profile {
@@ -17,6 +17,8 @@ pub struct Profile {
     pub done: Vec<String>,
     /// The room has put this player in place (adventure mode, at the spawn point).
     pub init: bool,
+    /// Where they start and come back to: the spawn point of their own room.
+    pub home: Option<[i32; 3]>,
     /// The player has finished: no longer held in adventure mode.
     pub free: bool,
     /// Seconds played since the room set the player up.
@@ -35,6 +37,9 @@ pub static PROFILE: AttachmentType<Profile> = AttachmentType {
             set_i(&mut c, "all", i32::from(p.all));
             set_list(&mut c, "done", &p.done);
             set_i(&mut c, "init", i32::from(p.init));
+            if let Some(home) = p.home {
+                c.insert("home".into(), Tag::IntArray(home.to_vec()));
+            }
             set_i(&mut c, "free", i32::from(p.free));
             set_i(&mut c, "seconds", p.seconds);
             Ok(c)
@@ -46,6 +51,10 @@ pub static PROFILE: AttachmentType<Profile> = AttachmentType {
                 all: get_i(c, "all") != 0,
                 done: get_list(c, "done"),
                 init: get_i(c, "init") != 0,
+                home: match tag(c, "home") {
+                    Some(Tag::IntArray(at)) => at[..].try_into().ok(),
+                    _ => None,
+                },
                 free: get_i(c, "free") != 0,
                 seconds: get_i(c, "seconds"),
             })
@@ -55,29 +64,30 @@ pub static PROFILE: AttachmentType<Profile> = AttachmentType {
     sync: false,
 };
 
-/// Whether the Overworld has its room.
-static ROOM: AttachmentType<bool> = AttachmentType {
+/// How many rooms the Overworld has.
+static ROOMS: AttachmentType<i32> = AttachmentType {
     namespace: "incremental",
     name: "room",
-    default: || false,
+    default: || 0,
     codec: Some(AttachmentCodec {
         encode: |built| {
             let mut c = Compound::new();
-            set_i(&mut c, "built", i32::from(*built));
+            set_i(&mut c, "built", *built);
             Ok(c)
         },
-        decode: |c: &Compound| Ok::<bool, AttachmentError>(get_i(c, "built") != 0),
+        decode: |c: &Compound| Ok::<i32, AttachmentError>(get_i(c, "built")),
     }),
     copy_on_death: false,
     sync: false,
 };
 
-pub fn room_built(host: &mut dyn ServerHost) -> bool {
-    ROOM.get(host, Holder::Level).unwrap_or(false)
+/// How many rooms have been given out. Both this and `set_rooms` ask the level in place.
+pub fn rooms(host: &mut dyn ServerHost) -> i32 {
+    ROOMS.get(host, Holder::Level).unwrap_or(0)
 }
 
-pub fn note_room(host: &mut dyn ServerHost) {
-    let _ = ROOM.set(host, Holder::Level, true);
+pub fn set_rooms(host: &mut dyn ServerHost, given: i32) {
+    let _ = ROOMS.set(host, Holder::Level, given);
 }
 
 pub fn profile(host: &mut dyn ServerHost, player: u128) -> Option<Profile> {

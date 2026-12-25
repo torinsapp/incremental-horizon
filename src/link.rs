@@ -17,7 +17,7 @@ use crate::{emc, machines, state};
 
 pub const LINK: &str = "incremental:emc_link";
 
-const SLOTS: usize = 18;
+pub const SLOTS: usize = 18;
 /// The numbers of its menu: the owner's EMC, 15 bits in each.
 const NUMBERS: usize = 9;
 

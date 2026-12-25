@@ -2,7 +2,7 @@
 # Own code, own names, own ids. No file of any Java mod or modpack is in this repository.
 id = "incremental"
 name = "Incremental"
-version = "0.2.0"
+version = "0.3.0"
 description = "EMC rooms for Horizon: learn and transmute items at a stone table, feed a personal EMC link from infinite drawers through ducts and machines, and climb matter tiers until you can break out."
 authors = ["torinsapp"]
 api = "0.2"

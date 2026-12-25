@@ -24,10 +24,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mod_api::{
     self, BlockDropsEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent,
-    BlockPart, Command, CommandArgumentValue, Compound, DataPackFilesEvent, DatapackSyncEvent, Flow, Hand, Hooks,
-    Host, HostSide, InstanceDirectory, InteractionResult, ItemKey, ItemPart, ItemStack,
+    BlockPart, ClientHost, Command, CommandArgumentValue, Compound, CrosshairTarget, DataPackFilesEvent,
+    DatapackSyncEvent, Flow, Hand, Hooks, Host, HostSide, InstanceDirectory, InteractionAttempt, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, InteractionResult, ItemKey, ItemPart, ItemStack, ItemTooltipEvent,
     LevelHost, LevelRandomHost, LootDropsEvent, MenuClickedEvent, MenuClosedEvent, OnBlockPlacedByEvent,
-    PlayerRespawnPositionEvent, PlayerRespawnedEvent, PreRemoveSideEffectsEvent, RegisterCommandsEvent, Registrar,
+    PlayerLoggedInEvent, PlayerRespawnPositionEvent, PlayerRespawnedEvent, PreRemoveSideEffectsEvent,
+    RegisterCommandsEvent, Registrar,
     RegistrationContext, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent, ServerHost,
     ServerStartedEvent, ServerTickEvent, ServerTickPhase, Text,
 };
@@ -65,30 +67,36 @@ impl BlockEntityPart for EntityPart {
     }
 }
 
-/// What a right click with the main hand opens or uses.
-enum Use {
-    Table,
-    Guide,
-    Block,
-}
-
-/// Both sides of the game ask this and must come to the same answer: a player's own game that
-/// does not know that a click is used goes on with the other hand.
-fn use_of(host: &dyn Host, player: u128, pos: [i32; 3], held: &str) -> Option<Use> {
-    let who = host.player(player)?;
-    let block = block_id(host, who.level(host)?, pos);
+/// Whether the block at `pos` answers a right click with `held` in the main hand. Both sides of the
+/// game ask this and must come to the same answer: a player's own game that does not know that a
+/// click is used goes on with the other hand.
+fn uses_click(host: &dyn Host, player: u128, pos: [i32; 3], held: &str) -> bool {
+    let Some(who) = host.player(player) else {
+        return false;
+    };
+    let block = who.level(host).map_or(String::new(), |level| block_id(host, level, pos));
     if who.is_spectator(host).unwrap_or(false) {
         // Spectators look into machines and touch nothing.
-        return works::MACHINES.contains(&block.as_str()).then_some(Use::Block);
+        return works::MACHINES.contains(&block.as_str());
     }
-    match held {
-        "incremental:pocket_table" => Some(Use::Table),
-        "incremental:guide" => Some(Use::Guide),
-        _ => {
-            let sneaking = who.is_secondary_use_active(host).unwrap_or(false);
-            let is_block = host.block_key(held).is_some();
-            machines::takes_click(&block, held, is_block, sneaking).then_some(Use::Block)
-        }
+    let sneaking = who.is_secondary_use_active(host).unwrap_or(false);
+    machines::takes_click(&block, held, host.block_key(held).is_some(), sneaking)
+}
+
+/// Put the mod's recipes and the pack's in a player's recipe book: it shows only what has been
+/// unlocked, and nothing in a room does that.
+fn unlock_recipes(host: &mut dyn ServerHost, player: u128) {
+    let recipes = host.recipes_of_type("minecraft:crafting");
+    let ours: Vec<&str> = recipes
+        .iter()
+        .filter(|recipe| {
+            recipe.id.starts_with("incremental:")
+                || recipe.results.iter().any(|made| stack_id(host, made).starts_with("incremental:"))
+        })
+        .map(|recipe| recipe.id.as_str())
+        .collect();
+    if let Some(who) = host.player(player) {
+        let _ = who.award_recipes(host, &ours);
     }
 }
 
@@ -181,7 +189,7 @@ impl Hooks for Mod {
         }
     }
 
-    fn server_started(&self, _: &mut dyn ServerHost, _: &mut ServerStartedEvent) {
+    fn server_started(&self, host: &mut dyn ServerHost, _: &mut ServerStartedEvent) {
         // Nothing noted in the world that was open before holds in this one.
         machines::forget();
         power::forget();
@@ -189,6 +197,12 @@ impl Hooks for Mod {
             *map = None;
         }
         load_config();
+        layout::clear_spawn(host);
+    }
+
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        layout::joined(host, event.player);
+        unlock_recipes(host, event.player);
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
@@ -206,7 +220,7 @@ impl Hooks for Mod {
             let Some(profile) = state::profile(host, *player) else {
                 continue;
             };
-            if !profile.init && layout::present() {
+            if !profile.init {
                 layout::settle(host, *player);
             }
             if tick % 20 != 0 {
@@ -217,6 +231,7 @@ impl Hooks for Mod {
             };
             if profile.init && !profile.free {
                 state::update(host, *player, |p| p.seconds += 1);
+                layout::hold(host, who);
             }
             let before = LAST_EMC
                 .lock()
@@ -230,6 +245,7 @@ impl Hooks for Mod {
                         format!("EMC {}", fmt(profile.emc))
                     };
                     bar_quiet(host, who, line);
+                    table::show_emc(host, *player);
                 }
             }
             if tick % 100 == 0 {
@@ -245,9 +261,7 @@ impl Hooks for Mod {
                 }
                 if carried.iter().any(|i| i == "incremental:spring_sash") {
                     if let Some(name) = who.name(host) {
-                        let _ = host
-                            .commands()
-                            .run_console_command(&format!("effect give {name} minecraft:jump_boost 8 1 true"));
+                        host.commands().run_command(&format!("effect give {name} minecraft:jump_boost 8 1 true"));
                     }
                 }
             }
@@ -296,25 +310,12 @@ impl Hooks for Mod {
         let used = match host {
             HostSide::Client(host) => {
                 let held = stack.map_or(String::new(), |stack| stack_id(host, stack));
-                use_of(host, click.player, click.pos, &held).is_some()
+                uses_click(host, click.player, click.pos, &held)
             }
             HostSide::Server(host) => {
                 let held = stack.map_or(String::new(), |stack| stack_id(host, stack));
-                match use_of(host, click.player, click.pos, &held) {
-                    Some(Use::Table) => {
-                        table::open(host, click.player);
-                        true
-                    }
-                    Some(Use::Guide) => {
-                        guide::open(host, click.player);
-                        true
-                    }
-                    Some(Use::Block) => {
-                        let count = stack.map_or(0, ItemStack::count);
-                        machines::interact(host, click.pos, click.player, &held, count)
-                    }
-                    None => false,
-                }
+                uses_click(host, click.player, click.pos, &held)
+                    && machines::interact(host, click.pos, click.player, &held, stack.map_or(0, ItemStack::count))
             }
         };
         if used {
@@ -324,7 +325,34 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// The pocket tablet and the guide also open with a right click at nothing.
+    /// The game clicks again every few ticks while the button is down. That would switch off the
+    /// collector the first click placed, take back the watch or servo it fitted, and say of a kit
+    /// it fitted that it does not fit.
+    fn interaction_key_mapping_triggered(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        if !matches!((event.key, event.attempt), (InteractionKey::Use, InteractionAttempt::Held)) {
+            return Flow::Continue;
+        }
+        let (Some(who), Some(CrosshairTarget::Block { pos, .. })) = (host.local_player(), host.crosshair_target()) else {
+            return Flow::Continue;
+        };
+        let pos = [pos.x, pos.y, pos.z];
+        let held = host
+            .living(who.entity())
+            .and_then(|who| who.hand_item(host, Hand::Main))
+            .map_or(String::new(), |stack| stack_id(host, &stack));
+        let toggles = who.level(host).is_some_and(|level| machines::toggles(&block_id(host, level, pos)));
+        if toggles && uses_click(host, who.uuid(), pos, &held) {
+            event.swing_hand = false;
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    /// The pocket tablet and the guide open with a right click that no block uses.
     fn right_click_item(&self, host: HostSide<'_>, event: &mut RightClickItemEvent<'_>) -> Flow {
         let click = event.click;
         match host {
@@ -343,12 +371,20 @@ impl Hooks for Mod {
         Flow::Cancel
     }
 
+    /// Neither of the two can be put on, so their tooltip says what to do with them.
+    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
+        if matches!(stack_id(host, event.stack).as_str(), "incremental:spring_sash" | "incremental:sated_chestplate") {
+            let below_name = event.lines.len().min(1);
+            event.lines.insert(below_name, (Text::literal("Works while you carry it"), 0xFFAA_AAAA));
+        }
+    }
+
     fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
         table::clicked(host, event.uuid, event.window, event.slot, event.button, event.mode);
     }
 
-    fn menu_closed(&self, _: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
-        table::closed(event.uuid, event.window);
+    fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+        table::closed(host, event.uuid, event.window);
     }
 
     fn register_commands(&self, _: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
@@ -396,11 +432,10 @@ impl Hooks for Mod {
                 )
             }
             (Some("incremental"), Some("room")) => {
-                state::update(host, player, |p| p.init = false);
-                if layout::present() {
-                    "Taking you to the room.".to_owned()
+                if layout::send_home(host, player) {
+                    "Back to your room.".to_owned()
                 } else {
-                    "No room is installed (config/incremental/layout.txt).".to_owned()
+                    "You have no room: there was no config/incremental/layout.txt when you joined.".to_owned()
                 }
             }
             _ => return Flow::Continue,

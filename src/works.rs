@@ -179,6 +179,10 @@ fn slots(block: &str) -> Slots {
     }
 }
 
+pub fn slot_count(block: &str) -> usize {
+    slots(block).count
+}
+
 pub fn upgrade_slot(block: &str) -> usize {
     slots(block).upgrade
 }
@@ -1100,7 +1104,7 @@ impl BlockEntityPart for WorkPart {
         } else if over(slot_at(slots.upgrade), event.at) {
             match (self.block, numbers.at(9)) {
                 (FURNACE, 0) => say(&["Augment", "§7Needs an upgrade kit first: click the furnace with one"]),
-                (FURNACE, _) => say(&["Augment", "§7An Ore Augment makes two ingots of each ore"]),
+                (FURNACE, _) => say(&["Augment", "§7An Ore Doubling Augment makes two ingots of each ore"]),
                 _ => say(&["Capacitor", "§7The machine runs only with one fitted"]),
             }
         } else if let Some(ball) = slots.ball {

@@ -17,7 +17,7 @@ use mod_api::{
 };
 
 use crate::util::{
-    bar, block_id, fmt, get_i, get_s, max_stack, offset, set_i, set_s, stack_id, stack_of, SIDES,
+    bar, block_id, fmt, get_i, get_s, max_stack, offset, set_i, set_s, stack_id, stack_of, tag, SIDES,
 };
 use crate::link::{self, LINK};
 use crate::power::{self, CELL, ENERGY_DUCT};
@@ -47,6 +47,10 @@ const WATCH_REACH: i32 = 4;
 const LONGEST: usize = 512;
 /// How far an item can fall into a mana pool, from an open crate above it.
 const POOL_DROP: i32 = 3;
+/// How many ticks a collector leaves a dropped item to the players, who can pick up what a crate
+/// drops after 10 and what they threw after 40. It is less than the time between two deliveries of
+/// a servo: those would join on the floor, and what has joined counts as new.
+const COLLECT_AFTER: i32 = 50;
 
 /// Pedestals holding a watch: where they stand, to the game time their effect runs out.
 static PEDESTALS: Mutex<Option<HashMap<(LevelRef, [i32; 3]), i64>>> = Mutex::new(None);
@@ -101,9 +105,48 @@ pub fn data(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<Com
     host.block_entity(level, pos)?.data(host)
 }
 
+/// Change the saved data of the block entity at `pos`, and send it to the players near it.
 pub fn merge(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], change: Compound) -> bool {
-    host.block_entity(level, pos)
-        .is_some_and(|entity| entity.merge_data(host, change).unwrap_or(false))
+    load(host, level, pos, change, true)
+}
+
+/// Change what nobody sees from outside.
+pub fn merge_quiet(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], change: Compound) -> bool {
+    load(host, level, pos, change, false)
+}
+
+/// The game loads a change as it loads a saved block: its list of items then ends at the last stack,
+/// and its menu's numbers are gone. An open screen counts the slots by that list, so it would show
+/// the wrong ones and click them. Both are put back as they were.
+fn load(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], change: Compound, tell: bool) -> bool {
+    let Some(entity) = host.block_entity(level, pos) else {
+        return false;
+    };
+    let numbers = entity.data_slots(host).filter(|numbers| !numbers.is_empty());
+    let changed = if tell { entity.merge_data(host, change) } else { entity.merge_data_quiet(host, change) };
+    if !changed.unwrap_or(false) {
+        return false;
+    }
+    let Some(entity) = host.block_entity(level, pos) else {
+        return true;
+    };
+    if let Some(numbers) = numbers {
+        let _ = entity.set_data_slots(host, numbers);
+    }
+    let slots = match block_id(host, level, pos).as_str() {
+        LINK => link::SLOTS,
+        block if works::MACHINES.contains(&block) => works::slot_count(block),
+        _ => return true,
+    };
+    // The list grows only by a stack in a slot past its end.
+    let last = slots as u32 - 1;
+    if let (Ok(None), Some(stack)) = (entity.item_slot(host, last), stack_of(host, LINK, 1)) {
+        let _ = host.transaction(|host, tx| {
+            entity.set_item_slot(host, tx, last, Some(stack))?;
+            entity.set_item_slot(host, tx, last, None)
+        });
+    }
+    true
 }
 
 fn now(host: &dyn Host, level: LevelRef) -> i64 {
@@ -321,7 +364,7 @@ pub fn tick(host: &mut dyn ServerHost, block: &str, pos: [i32; 3], nbt: &mut Com
             false
         }
         COLLECTOR => {
-            if due(time, pos, 10) {
+            if get_i(nbt, "Off") == 0 && due(time, pos, 10) {
                 collector_tick(host, level, pos);
             }
             false
@@ -474,7 +517,14 @@ fn collector_tick(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
         let Some(stack) = item.stack(host) else {
             continue;
         };
+        if item.age(host).is_some_and(|age| (0..COLLECT_AFTER).contains(&age)) {
+            continue;
+        }
         let what = stack_id(host, &stack);
+        // A broken duct and its servo are to be put back: the room has no others.
+        if FITTED.iter().any(|(_, _, _, part)| *part == what) || is_placeable(&stack) {
+            continue;
+        }
         // What a pool is about to change is left for the pool.
         if INFUSE.iter().any(|(input, _)| *input == what)
             && item.entity().position(host).is_some_and(|at| over_pool(host, level, at))
@@ -518,6 +568,11 @@ pub const FITTED: [(&str, &str, i32, &str); 3] = [
     (PEDESTAL, "Watch", 1, "incremental:time_watch"),
 ];
 
+/// Whether a second click on `block` undoes what the first one did, or hides what it said.
+pub fn toggles(block: &str) -> bool {
+    matches!(block, DUCT | CONDUIT | PEDESTAL | COLLECTOR | FURNACE | CRUSHER | SMELTER)
+}
+
 /// Whether a right click on `block` is for the block, and not for what is in hand.
 pub fn takes_click(block: &str, held: &str, held_is_block: bool, sneaking: bool) -> bool {
     if !answers(block) || goes_on(held, block) {
@@ -530,7 +585,7 @@ pub fn takes_click(block: &str, held: &str, held_is_block: bool, sneaking: bool)
     }
     // Sneaking puts what is in hand against the block, as with any block. So does a plain click on
     // a block that only says what it is.
-    let has_use = machine || matches!(block, TABLE | LINK | DRAWER | CONDUIT | PEDESTAL);
+    let has_use = machine || matches!(block, TABLE | LINK | DRAWER | CONDUIT | PEDESTAL | COLLECTOR);
     !sneaking && (has_use || !held_is_block)
 }
 
@@ -598,6 +653,7 @@ pub fn interact(host: &mut dyn ServerHost, pos: [i32; 3], player: u128, held_id:
                 set_i(&mut change, "Servo", 0);
                 if merge(host, level, pos, change) {
                     give(host, who, if fitted == 2 { "incremental:fast_servo" } else { "incremental:servo" }, 1);
+                    bar(host, who, "Servo taken off");
                 }
                 return true;
             }
@@ -609,6 +665,10 @@ pub fn interact(host: &mut dyn ServerHost, pos: [i32; 3], player: u128, held_id:
             true
         }
         CONDUIT => {
+            if !SIDES.iter().any(|d| block_id(host, level, offset(pos, *d)) == DRAWER) {
+                bar(host, who, "Conduit: click the one that touches the drawer to switch the line on or off");
+                return true;
+            }
             let on = get_i(&data(host, level, pos).unwrap_or_default(), "On") != 0;
             let mut change = Compound::new();
             set_i(&mut change, "On", i32::from(!on));
@@ -636,6 +696,7 @@ pub fn interact(host: &mut dyn ServerHost, pos: [i32; 3], player: u128, held_id:
                 set_i(&mut change, "Watch", 0);
                 if merge(host, level, pos, change) {
                     give(host, who, "incremental:time_watch", 1);
+                    bar(host, who, "Watch taken off");
                 }
             } else {
                 bar(host, who, if has { "Pedestal: holding a watch" } else { "Pedestal: place a Watch of Hours on it" });
@@ -647,7 +708,15 @@ pub fn interact(host: &mut dyn ServerHost, pos: [i32; 3], player: u128, held_id:
             true
         }
         COLLECTOR => {
-            bar(host, who, "Item collector: sends nearby dropped items into the EMC link it touches");
+            let off = get_i(&data(host, level, pos).unwrap_or_default(), "Off") != 0;
+            let mut change = Compound::new();
+            set_i(&mut change, "Off", i32::from(!off));
+            merge(host, level, pos, change);
+            bar(host, who, if off {
+                "Item collector: on, sends dropped items nearby into the EMC link it touches"
+            } else {
+                "Item collector: off, leaves dropped items alone"
+            });
             true
         }
         EMC_COLLECTOR => {
@@ -693,6 +762,11 @@ pub fn keep_data(level: &dyn LevelHost, block: &str, nbt: &Compound, stack: &mut
     patch.insert("minecraft:block_entity_data".into(), Tag::Compound(kept));
     patch.insert("minecraft:lore".into(), Tag::List(vec![Tag::Compound(line)]));
     let _ = stack.apply_components(&patch);
+}
+
+/// Whether a stack says where a player who may not build can place it.
+fn is_placeable(stack: &ItemStack) -> bool {
+    stack.components().is_some_and(|own| tag(own.as_nbt(), "minecraft:can_place_on").is_some())
 }
 
 /// Let what broke off be put back by a player who may not build: a duct on a drawer, a collector
